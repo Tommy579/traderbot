@@ -1,5 +1,5 @@
 {
- "updated_at": "2026-11-25T20:57:28.299979+00:00",
+ "updated_at": "2026-11-30T20:55:54.808223+00:00",
  "entries": [
   {
    "received_at": "2026-11-02T08:09:00.648728+00:00",
@@ -1430,6 +1430,147 @@
     "orders": [],
     "halts": [],
     "errors": [],
+    "dynamic_added": [],
+    "dynamic_removed": []
+   }
+  },
+  {
+   "received_at": "2026-11-30T20:55:54.808170+00:00",
+   "event": "cycle_trading",
+   "report": {
+    "timestamp": "2026-11-30T20:55:30.000029+00:00",
+    "session_date": "2026-11-30",
+    "mode": "full",
+    "skipped": false,
+    "skip_reason": null,
+    "equity": 94323.3137006,
+    "cash": 18894.413657600002,
+    "positions_count": 5,
+    "unrealized_pnl": -49.76696239919595,
+    "positions": [
+     {
+      "symbol": "BRK.B",
+      "qty": 27.8835,
+      "avg_entry_price": 570.3300498980686,
+      "current_price": 576.86,
+      "stop_price": 559.57,
+      "market_value": 16084.875810000001,
+      "unrealized_pnl": 182.07786366720356
+     },
+     {
+      "symbol": "COST",
+      "qty": 17.1112,
+      "avg_entry_price": 1092.35,
+      "current_price": 1081.02,
+      "stop_price": 1053.24,
+      "market_value": 18497.549424,
+      "unrealized_pnl": -193.86989599999876
+     },
+     {
+      "symbol": "KO",
+      "qty": 107.1168,
+      "avg_entry_price": 97.4712,
+      "current_price": 96.46,
+      "stop_price": 94.16,
+      "market_value": 10332.486528,
+      "unrealized_pnl": -108.31650816000024
+     },
+     {
+      "symbol": "LLY",
+      "qty": 11.529,
+      "avg_entry_price": 1407.75,
+      "current_price": 1403.475,
+      "stop_price": 1322.68,
+      "market_value": 16180.663274999999,
+      "unrealized_pnl": -49.28647500000105
+     },
+     {
+      "symbol": "WMT",
+      "qty": 110.14620000000001,
+      "avg_entry_price": 129.04391574930773,
+      "current_price": 130.13,
+      "stop_price": 124.62,
+      "market_value": 14333.325006000001,
+      "unrealized_pnl": 119.62805309360054
+     }
+    ],
+    "signals": {
+     "AMD": "HOLD",
+     "AMZN": "HOLD",
+     "AVGO": "HOLD",
+     "BRK.B": "HOLD",
+     "COST": "HOLD",
+     "JPM": "HOLD",
+     "KO": "HOLD",
+     "LLY": "HOLD",
+     "META": "HOLD",
+     "MSFT": "SELL",
+     "NEE": "HOLD",
+     "NVDA": "HOLD",
+     "PLTR": "HOLD",
+     "WMT": "HOLD",
+     "XOM": "HOLD"
+    },
+    "decisions": [
+     {
+      "id": "4cbd3a36933463b949ae4f9f",
+      "approved": true,
+      "code": "APPROVED",
+      "reason": "cash_sweep",
+      "symbol": "BRK.B",
+      "side": "buy",
+      "qty": 0.0606,
+      "stop_price": 559.57
+     },
+     {
+      "id": "8536a1eba2586f87b779452e",
+      "approved": true,
+      "code": "APPROVED",
+      "reason": "cash_sweep",
+      "symbol": "WMT",
+      "side": "buy",
+      "qty": 0.2686,
+      "stop_price": 124.62
+     },
+     {
+      "id": "2d78f1a2e3c9ff94da49883a",
+      "approved": true,
+      "code": "APPROVED",
+      "reason": "cash_sweep",
+      "symbol": "KO",
+      "side": "buy",
+      "qty": 0.3624,
+      "stop_price": 93.02
+     }
+    ],
+    "orders": [
+     {
+      "order_id": "9e74734a-5423-4018-8276-d7f01f078b22",
+      "client_order_id": "tb4cbd3a36933463b949ae4f9f",
+      "symbol": "BRK.B",
+      "side": "buy",
+      "qty": 0.0606,
+      "status": "pending_new",
+      "filled_qty": 0.0,
+      "avg_fill_price": null
+     },
+     {
+      "order_id": "283b2ded-7e52-4d0e-84aa-b390091bebc5",
+      "client_order_id": "tb8536a1eba2586f87b779452e",
+      "symbol": "WMT",
+      "side": "buy",
+      "qty": 0.2686,
+      "status": "pending_new",
+      "filled_qty": 0.0,
+      "avg_fill_price": null
+     }
+    ],
+    "halts": [],
+    "errors": [
+     "BRK.B: rejet de l'ordre BRK.B: {\"code\":42210000,\"message\":\"stop/stop_limit fractional GTC orders are not enabled\"}",
+     "WMT: rejet de l'ordre WMT: {\"code\":42210000,\"message\":\"stop/stop_limit fractional GTC orders are not enabled\"}",
+     "KO: annulation des ordres ouverts impossible: ordres encore ouverts pour KO après annulation: a709f0b6-b339-44e9-ba97-831fc4667500"
+    ],
     "dynamic_added": [],
     "dynamic_removed": []
    }
