@@ -1,5 +1,5 @@
 {
- "updated_at": "2026-11-30T20:55:54.808223+00:00",
+ "updated_at": "2026-12-01T19:00:37.880537+00:00",
  "entries": [
   {
    "received_at": "2026-11-02T08:09:00.648728+00:00",
@@ -1571,6 +1571,88 @@
      "WMT: rejet de l'ordre WMT: {\"code\":42210000,\"message\":\"stop/stop_limit fractional GTC orders are not enabled\"}",
      "KO: annulation des ordres ouverts impossible: ordres encore ouverts pour KO après annulation: a709f0b6-b339-44e9-ba97-831fc4667500"
     ],
+    "dynamic_added": [],
+    "dynamic_removed": []
+   }
+  },
+  {
+   "received_at": "2026-12-01T19:00:37.880468+00:00",
+   "event": "cycle_trading",
+   "report": {
+    "timestamp": "2026-12-01T19:00:29.000027+00:00",
+    "session_date": "2026-12-01",
+    "mode": "watch_only",
+    "skipped": false,
+    "skip_reason": null,
+    "equity": 93470.459212,
+    "cash": 28970.887376,
+    "positions_count": 4,
+    "unrealized_pnl": -538.2921636941992,
+    "positions": [
+     {
+      "symbol": "BRK.B",
+      "qty": 27.8835,
+      "avg_entry_price": 570.33005,
+      "current_price": 576.85,
+      "stop_price": 559.57,
+      "market_value": 16084.596975000002,
+      "unrealized_pnl": 181.79902582499986
+     },
+     {
+      "symbol": "COST",
+      "qty": 17.1112,
+      "avg_entry_price": 1092.35,
+      "current_price": 1072.28,
+      "stop_price": 1053.24,
+      "market_value": 18347.997536,
+      "unrealized_pnl": -343.4217839999989
+     },
+     {
+      "symbol": "LLY",
+      "qty": 11.529,
+      "avg_entry_price": 1407.75,
+      "current_price": 1395.8,
+      "stop_price": 1322.68,
+      "market_value": 16092.178199999998,
+      "unrealized_pnl": -137.77155000000053
+     },
+     {
+      "symbol": "WMT",
+      "qty": 110.1462,
+      "avg_entry_price": 129.043916,
+      "current_price": 126.875,
+      "stop_price": 124.62,
+      "market_value": 13974.799125,
+      "unrealized_pnl": -238.89785551919954
+     }
+    ],
+    "signals": {},
+    "decisions": [
+     {
+      "id": "bcb4af8b730532e94e93c7a6",
+      "approved": true,
+      "code": "APPROVED",
+      "reason": "stop_loss",
+      "symbol": "KO",
+      "side": "sell",
+      "qty": 107.1168,
+      "stop_price": null
+     }
+    ],
+    "orders": [
+     {
+      "order_id": "20b249d7-0261-42a1-9842-a8e1a73d6615",
+      "client_order_id": "tbbcb4af8b730532e94e93c7a6",
+      "symbol": "KO",
+      "side": "sell",
+      "qty": 107.1168,
+      "status": "pending_new",
+      "filled_qty": 0.0,
+      "avg_fill_price": null
+     }
+    ],
+    "halts": [],
+    "errors": [],
     "dynamic_added": [],
     "dynamic_removed": []
    }
