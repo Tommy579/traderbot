@@ -1,5 +1,5 @@
 {
- "updated_at": "2026-12-01T19:00:37.880537+00:00",
+ "updated_at": "2026-12-01T20:56:23.210577+00:00",
  "entries": [
   {
    "received_at": "2026-11-02T08:09:00.648728+00:00",
@@ -1653,6 +1653,157 @@
     ],
     "halts": [],
     "errors": [],
+    "dynamic_added": [],
+    "dynamic_removed": []
+   }
+  },
+  {
+   "received_at": "2026-12-01T20:56:23.210522+00:00",
+   "event": "cycle_trading",
+   "report": {
+    "timestamp": "2026-12-01T20:55:29.000027+00:00",
+    "session_date": "2026-12-01",
+    "mode": "full",
+    "skipped": false,
+    "skip_reason": null,
+    "equity": 93329.4377475966,
+    "cash": 12353.3734885966,
+    "positions_count": 5,
+    "unrealized_pnl": -679.3162520975991,
+    "positions": [
+     {
+      "symbol": "BRK.B",
+      "qty": 37.5179,
+      "avg_entry_price": 571.527096190112,
+      "current_price": 574.71,
+      "stop_price": 557.42,
+      "market_value": 21561.912309,
+      "unrealized_pnl": 119.41586684899659
+     },
+     {
+      "symbol": "COST",
+      "qty": 17.1112,
+      "avg_entry_price": 1092.35,
+      "current_price": 1076.24,
+      "stop_price": 1053.24,
+      "market_value": 18415.757888,
+      "unrealized_pnl": -275.6614319999983
+     },
+     {
+      "symbol": "LLY",
+      "qty": 11.529,
+      "avg_entry_price": 1407.75,
+      "current_price": 1379.275,
+      "stop_price": 1322.68,
+      "market_value": 15901.661475,
+      "unrealized_pnl": -328.288274999999
+     },
+     {
+      "symbol": "WMT",
+      "qty": 153.6385,
+      "avg_entry_price": 128.5605596445331,
+      "current_price": 127.31,
+      "stop_price": 121.58,
+      "market_value": 19559.717435,
+      "unrealized_pnl": -192.13410794659836
+     },
+     {
+      "symbol": "KO",
+      "qty": 58.8512,
+      "avg_entry_price": 94.13,
+      "current_price": 94.085,
+      "stop_price": 90.67,
+      "market_value": 5537.015152,
+      "unrealized_pnl": -2.6483040000001004
+     }
+    ],
+    "signals": {
+     "AMD": "HOLD",
+     "AMZN": "HOLD",
+     "AVGO": "HOLD",
+     "BRK.B": "HOLD",
+     "COST": "HOLD",
+     "JPM": "HOLD",
+     "KO": "HOLD",
+     "LLY": "HOLD",
+     "META": "HOLD",
+     "MSFT": "HOLD",
+     "NEE": "HOLD",
+     "NVDA": "HOLD",
+     "PLTR": "HOLD",
+     "WMT": "HOLD",
+     "XOM": "HOLD"
+    },
+    "decisions": [
+     {
+      "id": "55dce217ca42020fcb9ed75f",
+      "approved": true,
+      "code": "APPROVED",
+      "reason": "cash_sweep",
+      "symbol": "BRK.B",
+      "side": "buy",
+      "qty": 9.6344,
+      "stop_price": 557.42
+     },
+     {
+      "id": "7a0ce9e428fae7996e0ec405",
+      "approved": true,
+      "code": "APPROVED",
+      "reason": "cash_sweep",
+      "symbol": "WMT",
+      "side": "buy",
+      "qty": 43.4923,
+      "stop_price": 121.58
+     },
+     {
+      "id": "c87ed484157f910d34560040",
+      "approved": true,
+      "code": "APPROVED",
+      "reason": "cash_sweep",
+      "symbol": "KO",
+      "side": "buy",
+      "qty": 58.8512,
+      "stop_price": 90.67
+     }
+    ],
+    "orders": [
+     {
+      "order_id": "188dcf09-a4c2-451d-a9b9-6d4a539a5e82",
+      "client_order_id": "tb55dce217ca42020fcb9ed75f",
+      "symbol": "BRK.B",
+      "side": "buy",
+      "qty": 9.6344,
+      "status": "pending_new",
+      "filled_qty": 0.0,
+      "avg_fill_price": null
+     },
+     {
+      "order_id": "c142bf4b-2710-4867-90ab-820cd6e1d0a4",
+      "client_order_id": "tb7a0ce9e428fae7996e0ec405",
+      "symbol": "WMT",
+      "side": "buy",
+      "qty": 43.4923,
+      "status": "pending_new",
+      "filled_qty": 0.0,
+      "avg_fill_price": null
+     },
+     {
+      "order_id": "caf6972a-3e5b-4c74-832a-f16bcdb8a6a7",
+      "client_order_id": "tbc87ed484157f910d34560040",
+      "symbol": "KO",
+      "side": "buy",
+      "qty": 58.8512,
+      "status": "pending_new",
+      "filled_qty": 0.0,
+      "avg_fill_price": null
+     }
+    ],
+    "halts": [],
+    "errors": [
+     "BRK.B: rejet de l'ordre BRK.B: {\"code\":42210000,\"message\":\"stop/stop_limit fractional GTC orders are not enabled\"}",
+     "WMT: rejet de l'ordre WMT: {\"code\":42210000,\"message\":\"stop/stop_limit fractional GTC orders are not enabled\"}",
+     "KO: rejet de l'ordre KO: {\"code\":42210000,\"message\":\"stop/stop_limit fractional GTC orders are not enabled\"}"
+    ],
     "dynamic_added": [],
     "dynamic_removed": []
    }
