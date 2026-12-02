@@ -723,11 +723,15 @@ class AlpacaPaperClient:
                 )
             try:
                 self._trading.cancel_order_by_id(order_id)
+                cancelled += 1
             except Exception as exc:
-                raise BrokerError(
-                    f"annulation de l'ordre ouvert {order_id} ({symbol}) impossible"
-                ) from exc
-            cancelled += 1
+                msg = str(exc).lower()
+                if any(k in msg for k in ("not found", "already", "filled", "closed", "status", "404", "state", "canceled")):
+                    LOGGER.info("ordre %s déjà fermé ou exécuté lors de l'annulation (%s)", order_id, exc)
+                else:
+                    raise BrokerError(
+                        f"annulation de l'ordre ouvert {order_id} ({symbol}) impossible"
+                    ) from exc
 
         # Alpaca accepte une requête d'annulation de façon asynchrone. On relit
         # avec une courte boucle bornée avant de conclure à un échec.

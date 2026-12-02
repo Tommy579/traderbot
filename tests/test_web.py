@@ -19,6 +19,7 @@ from trading_bot.data.loader import DataError
 from trading_bot.execution.alpaca_client import (
     AccountSnapshot,
     AssetInfo,
+    BrokerError,
     MarketClosure,
     MarketStatus,
     OrderReceipt,
@@ -1178,5 +1179,153 @@ def test_predict_concurrency_guard_and_backtest_symbol_tolerance(
         )
         assert "AAPL" in res["symbols"]
         assert any("INCONNU" in err for err in res["errors"])
+    finally:
+        httpd.shutdown()
+
+
+def test_dynamic_universe_status_and_manage_endpoints(settings, bars_factory) -> None:
+    """L'API expose l'univers dynamique et permet de retirer ou figer un symbole."""
+    dyn_path = settings.state_dir / "dynamic_universe.json"
+    dyn_path.parent.mkdir(parents=True, exist_ok=True)
+    dyn_path.write_text(
+        json.dumps(
+            {
+                "updated_at": NOW.isoformat(),
+                "symbols": {
+                    "AAOI": {
+                        "added_at": NOW.isoformat(),
+                        "last_score": 0.70,
+                        "confidence": 0.85,
+                        "rationale": "Contrat pluriannuel hyperscaler",
+                    },
+                    "CRWD": {
+                        "added_at": NOW.isoformat(),
+                        "last_score": 0.65,
+                        "confidence": 0.80,
+                        "rationale": "Résultats trimestriels solides",
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    context = make_context(settings, {"AAPL": bars_factory([100.0] * 60)})
+    httpd, port = start_server(context)
+    try:
+        code, status = request(port, "/api/status")
+        assert code == 200
+        dyn = status.get("dynamic_universe")
+        assert dyn is not None
+        syms = [e["symbol"] for e in dyn["entries"]]
+        assert syms == ["AAOI", "CRWD"]
+
+        code_rem, out_rem = request(
+            port,
+            "/api/dynamic-universe/manage",
+            method="POST",
+            body={"symbol": "CRWD", "action": "remove"},
+        )
+        assert code_rem == 200 and out_rem["ok"] is True
+        assert [e["symbol"] for e in out_rem["dynamic_universe"]["entries"]] == ["AAOI"]
+
+        code_prom, out_prom = request(
+            port,
+            "/api/dynamic-universe/manage",
+            method="POST",
+            body={"symbol": "AAOI", "action": "promote"},
+        )
+        assert code_prom == 200 and out_prom["ok"] is True
+        assert "AAOI" in out_prom["symbols"]
+        assert out_prom["dynamic_universe"]["entries"] == []
+    finally:
+        httpd.shutdown()
+
+
+def test_market_status_endpoint_and_payload(settings, web_bars) -> None:
+    """Teste /api/market-status et l'intégration dans /api/status avec différents états."""
+    from trading_bot.execution.alpaca_client import MarketClosure, MarketStatus
+
+    class MockMarketBroker(FakeWebBroker):
+        def __init__(self, bars, status_val):
+            super().__init__(bars)
+            self.status_val = status_val
+
+        def market_status(self) -> MarketStatus:
+            if isinstance(self.status_val, Exception):
+                raise self.status_val
+            return self.status_val
+
+    # 1. Marché ouvert
+    broker_open = MockMarketBroker(web_bars, MarketStatus(is_open=True))
+    context = make_context(settings, web_bars, broker=broker_open)
+    httpd, port = start_server(context)
+    try:
+        code, payload = request(port, "/api/market-status")
+        assert code == 200
+        assert payload["ok"] is True
+        assert payload["is_open"] is True
+
+        code, status_payload = request(port, "/api/status")
+        assert code == 200
+        assert status_payload["market_status"]["is_open"] is True
+    finally:
+        httpd.shutdown()
+
+    # 2. Marché fermé (week-end)
+    next_dt = datetime(2024, 1, 15, 14, 30, tzinfo=UTC)
+    broker_weekend = MockMarketBroker(
+        web_bars,
+        MarketStatus(is_open=False, closure=MarketClosure.WEEKEND, next_open=next_dt),
+    )
+    httpd, port = start_server(make_context(settings, web_bars, broker=broker_weekend))
+    try:
+        code, payload = request(port, "/api/market-status")
+        assert code == 200
+        assert payload["is_open"] is False
+        assert payload["closure"] == "week-end"
+        assert "week-end" in payload["message"]
+        assert payload["next_open"] == next_dt.isoformat()
+    finally:
+        httpd.shutdown()
+
+    # 3. Marché fermé (jour férié)
+    broker_holiday = MockMarketBroker(
+        web_bars,
+        MarketStatus(is_open=False, closure=MarketClosure.HOLIDAY, next_open=next_dt),
+    )
+    httpd, port = start_server(make_context(settings, web_bars, broker=broker_holiday))
+    try:
+        code, payload = request(port, "/api/market-status")
+        assert code == 200
+        assert payload["is_open"] is False
+        assert payload["closure"] == "jour férié"
+        assert "jour férié" in payload["message"]
+    finally:
+        httpd.shutdown()
+
+    # 4. Marché fermé (hors horaires)
+    broker_outside = MockMarketBroker(
+        web_bars,
+        MarketStatus(is_open=False, closure=MarketClosure.OUTSIDE_HOURS, next_open=next_dt),
+    )
+    httpd, port = start_server(make_context(settings, web_bars, broker=broker_outside))
+    try:
+        code, payload = request(port, "/api/market-status")
+        assert code == 200
+        assert payload["is_open"] is False
+        assert payload["closure"] == "hors des heures de séance"
+    finally:
+        httpd.shutdown()
+
+    # 5. Courtier en échec (BrokerError -> message dégradé sans exception)
+    broker_error = MockMarketBroker(web_bars, BrokerError("connexion Alpaca en échec"))
+    httpd, port = start_server(make_context(settings, web_bars, broker=broker_error))
+    try:
+        code, payload = request(port, "/api/market-status")
+        assert code == 200
+        assert payload["ok"] is True
+        assert payload["is_open"] is False
+        assert "indisponible" in payload["message"]
     finally:
         httpd.shutdown()

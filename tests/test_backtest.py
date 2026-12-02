@@ -641,3 +641,61 @@ def test_backtest_starts_from_initial_positions(bars_factory) -> None:
     assert result.metrics["final_equity"] > 105_000.0
     assert result.metrics["total_return"] > 0.05
     assert "partial_take_profit" in {t.exit_reason for t in result.trades}
+
+
+def test_shield_sword_skips_partial_tp_and_uses_wide_trailing_stop(bars_factory) -> None:
+    """En mode shield_sword, un gain +25 % ne coupe pas la ligne via partial_take_profit."""
+    from trading_bot.strategies.shield_sword import ShieldSwordParams, ShieldSwordStrategy
+
+    n = 260
+    bench = bars_factory([100.0 * (1.0015**i) for i in range(n)], start="2023-01-02")
+    # Forte hausse régulière (+35 % après le warm-up) pour dépasser +20 % de PnL latent.
+    asset = bars_factory([100.0 * (1.004**i) for i in range(n)], start="2023-01-02")
+    sgov = bars_factory([100.0 * (1.00015**i) for i in range(n)], start="2023-01-02", spread=0.02)
+
+    strategy = ShieldSwordStrategy(
+        ShieldSwordParams(shield_allocation_pct=0.70, sword_allocation_pct=0.30, sword_top_n=1),
+        benchmark=bench,
+    )
+    runner = BacktestRunner(
+        strategy,
+        config=BacktestConfig(initial_equity=100_000.0),
+        risk_config=RiskConfig(),
+    )
+    result = runner.run({"FAST": asset, "SGOV": sgov}, benchmark=bench)
+    reasons = {t.exit_reason for t in result.trades}
+    assert "partial_take_profit" not in reasons
+    assert result.metrics["final_equity"] > 105_000.0
+    # Le cash mort ne reste pas bloqué à 10 % : SGOV + Épée dépassent 95 % d'exposition.
+    avg_gross = float((result.equity_curve["gross_exposure"] / result.equity_curve["equity"]).mean())
+    assert avg_gross > 0.94
+
+
+def test_shield_sword_dynamic_strong_bull_deploys_50pct_sword(bars_factory) -> None:
+    """En haussier fort calme, le passage dynamique alloue 50 % à l'Épée (vs 30 % en statique)."""
+    from trading_bot.strategies.shield_sword import ShieldSwordParams, ShieldSwordStrategy
+
+    n = 260
+    bench = bars_factory([100.0 * (1.0012**i) for i in range(n)], start="2023-01-02")
+    a1 = bars_factory([100.0 * (1.0030**i) for i in range(n)], start="2023-01-02")
+    a2 = bars_factory([100.0 * (1.0028**i) for i in range(n)], start="2023-01-02")
+    a3 = bars_factory([100.0 * (1.0026**i) for i in range(n)], start="2023-01-02")
+    sgov = bars_factory([100.0 * (1.00015**i) for i in range(n)], start="2023-01-02", spread=0.02)
+    universe = {"A1": a1, "A2": a2, "A3": a3, "SGOV": sgov}
+
+    res_static = BacktestRunner(
+        ShieldSwordStrategy(ShieldSwordParams(dynamic_allocation=False), benchmark=bench),
+        config=BacktestConfig(initial_equity=100_000.0),
+        risk_config=RiskConfig(),
+    ).run(universe, benchmark=bench)
+
+    res_dynamic = BacktestRunner(
+        ShieldSwordStrategy(ShieldSwordParams(dynamic_allocation=True), benchmark=bench),
+        config=BacktestConfig(initial_equity=100_000.0),
+        risk_config=RiskConfig(),
+    ).run(universe, benchmark=bench)
+
+    # En haussier fort et calme, le passage dynamique 50/50 surperforme le 70/30 statique
+    # et détient moins de SGOV (50 % vs 70 %).
+    assert res_dynamic.metrics["final_equity"] > res_static.metrics["final_equity"]
+    assert res_dynamic.final_positions["SGOV"] < res_static.final_positions["SGOV"]

@@ -590,6 +590,7 @@ class RiskEngine:
         atr_stop_multiple: float | None = None,
         max_loss_pct: float | None = None,
         is_shield: bool = False,
+        shield_mode: bool = False,
     ) -> RiskDecision:
         """Valide et dimensionne une entrée longue.
 
@@ -735,15 +736,20 @@ class RiskEngine:
                     {**base_metrics, "stop_distance": stop_distance},
                 )
 
+        gross_cap_pct = 1.0 if shield_mode else self.effective_gross_cap_pct()
         gross_remaining = max(
             0.0,
-            account.equity * self.effective_gross_cap_pct() - account.gross_exposure,
+            account.equity * gross_cap_pct - account.gross_exposure,
         )
-        cash_buffer = (
-            account.equity * self._config.cash_buffer_pct
-            if (self._config.safe_haven_enabled and not is_shield)
-            else 0.0
-        )
+        if shield_mode:
+            # En mode Bouclier+Épée, SGOV joue le rôle de trésorerie rémunérée :
+            # on ne stérilise pas 10 % en cash nu, seulement un micro-coussin
+            # de 0,5 % pour absorber frais/slippage (ou le plancher retirable).
+            cash_buffer = account.equity * 0.005
+        elif self._config.safe_haven_enabled and not is_shield:
+            cash_buffer = account.equity * self._config.cash_buffer_pct
+        else:
+            cash_buffer = 0.0
         protected_cash = max(cash_buffer, self._config.withdrawable_cash_floor_usd)
         cash_available = max(0.0, min(account.cash - protected_cash, account.buying_power))
         if cash_available <= 0.0:
@@ -758,7 +764,7 @@ class RiskEngine:
                 RejectionCode.GROSS_EXPOSURE_LIMIT,
                 (
                     f"exposition brute {account.gross_exposure_pct:.1%} au plafond "
-                    f"{self.effective_gross_cap_pct():.1%}"
+                    f"{gross_cap_pct:.1%}"
                 ),
                 now,
                 base_metrics,
@@ -906,15 +912,21 @@ class RiskEngine:
         account: AccountState,
         *,
         target_notional: float,
+        shield_mode: bool = False,
     ) -> float:
         """Calcule le cash à libérer des poches défensives pour financer un achat.
 
-        Respecte à la fois ``cash_buffer_pct`` et ``withdrawable_cash_floor_usd``,
-        exactement comme :meth:`evaluate_entry`.
+        Respecte à la fois ``cash_buffer_pct`` (ou un micro-coussin de 0,5 % en
+        ``shield_mode``) et ``withdrawable_cash_floor_usd``, exactement comme
+        :meth:`evaluate_entry`.
         """
         if target_notional <= 0.0 or account.equity <= 0.0:
             return 0.0
-        cash_buffer = account.equity * self._config.cash_buffer_pct
+        cash_buffer = (
+            account.equity * 0.005
+            if shield_mode
+            else account.equity * self._config.cash_buffer_pct
+        )
         protected_cash = max(cash_buffer, self._config.withdrawable_cash_floor_usd)
         usable_cash = max(0.0, min(account.cash - protected_cash, account.buying_power))
         return max(0.0, target_notional - usable_cash)
@@ -1130,15 +1142,16 @@ class RiskEngine:
         target_weight: float,
         now: datetime,
         allow_full_defensive: bool = False,
+        shield_mode: bool = False,
     ) -> RiskDecision | None:
         """Complète la poche défensive jusqu'à son poids cible.
 
         Le Bouclier n'obéit pas à un signal : il se finance sur le cash
         excédentaire (au-delà du buffer de liquidités et du plancher retirable)
-        jusqu'à représenter ``target_weight`` de l'équité. En marché baissier
-        (``allow_full_defensive=True``), le plafond d'exposition brute est
-        relâché jusqu'à ``1 - cash_buffer_pct`` afin de placer la quasi-totalité
-        du capital non sanctuarisé sur le Bouclier sans risque.
+        jusqu'à représenter ``target_weight`` de l'équité. En ``shield_mode``,
+        SGOV remplace le buffer cash de 10 % (seul un coussin de 0,5 % et le
+        plancher retirable restent en cash nu) et le plafond d'exposition est
+        porté à 100 %.
 
         Returns:
             Une décision d'achat approuvée portant un :class:`OrderIntent`, ou
@@ -1163,16 +1176,20 @@ class RiskEngine:
         if gap < min_topup:
             return None
 
+        buffer_pct = 0.005 if shield_mode else self._config.cash_buffer_pct
         protected_cash = max(
-            account.equity * self._config.cash_buffer_pct,
+            account.equity * buffer_pct,
             self._config.withdrawable_cash_floor_usd,
         )
         cash_available = max(0.0, min(account.cash - protected_cash, account.buying_power))
-        gross_cap_pct = (
-            max(self.effective_gross_cap_pct(), 1.0 - self._config.cash_buffer_pct)
-            if allow_full_defensive
-            else self.effective_gross_cap_pct()
-        )
+        if shield_mode:
+            gross_cap_pct = 1.0 - buffer_pct
+        elif allow_full_defensive:
+            gross_cap_pct = max(
+                self.effective_gross_cap_pct(), 1.0 - self._config.cash_buffer_pct
+            )
+        else:
+            gross_cap_pct = self.effective_gross_cap_pct()
         gross_remaining = max(
             0.0, account.equity * gross_cap_pct - account.gross_exposure
         )
@@ -1283,6 +1300,64 @@ class RiskEngine:
             now=now,
             reason="news_panic_exit",
         )
+
+    def evaluate_news_weak_exit(
+        self,
+        position: Position,
+        *,
+        news: NewsSignal | None,
+        price: float,
+        now: datetime,
+        momentum_score: float | None = None,
+        is_dynamic: bool = False,
+    ) -> RiskDecision | None:
+        """Clôture une position offensive devenue inutile (stagnante/négative).
+
+        Deux cas déclenchent une sortie contrôlée par le moteur de risque :
+        1. Actualités franchement défavorables (``score <= news_weak_exit_threshold``
+           avec ``confidence >= 0.60``) sur une ligne non gagnante (PnL ≤ +2 %).
+        2. Titre issu de la découverte dynamique dont l'élan s'est retourné
+           (``momentum_score < 0`` et position en perte) : la percée est invalidée.
+
+        Les valeurs défensives (Safe Haven / Bouclier) ne sont jamais touchées.
+        """
+        if position.qty <= 0 or self.is_defensive_symbol(position.symbol):
+            return None
+        if not math.isfinite(price) or price <= 0 or position.avg_entry_price <= 0:
+            return None
+
+        unrealized_pct = (price - position.avg_entry_price) / position.avg_entry_price
+
+        news_confidence = float(getattr(news, "confidence", 1.0)) if news is not None else 0.0
+        if (
+            news is not None
+            and self._config.news_weak_exit_threshold < 0.0
+            and news.sentiment_score <= self._config.news_weak_exit_threshold
+            and news_confidence >= 0.60
+            and unrealized_pct <= 0.02
+        ):
+            return self.evaluate_exit(
+                position=position,
+                price=price,
+                now=now,
+                reason="news_weak_exit",
+            )
+
+        if (
+            is_dynamic
+            and momentum_score is not None
+            and math.isfinite(momentum_score)
+            and momentum_score < 0.0
+            and unrealized_pct <= 0.0
+        ):
+            return self.evaluate_exit(
+                position=position,
+                price=price,
+                now=now,
+                reason="dynamic_symbol_obsolete",
+            )
+
+        return None
 
     def evaluate_partial_take_profit(
         self,
@@ -1455,6 +1530,7 @@ class RiskEngine:
         *,
         price: float,
         atr: float,
+        trailing_atr_multiple: float | None = None,
     ) -> TrailingStopUpdate | None:
         """Propose un relèvement du stop une fois le seuil d'activation atteint.
 
@@ -1466,7 +1542,12 @@ class RiskEngine:
         config = self._config
         if self.is_defensive_symbol(position.symbol):
             return None
-        if config.trailing_atr_multiple <= 0.0:
+        effective_mult = (
+            config.trailing_atr_multiple
+            if trailing_atr_multiple is None
+            else trailing_atr_multiple
+        )
+        if effective_mult <= 0.0:
             return None
         if position.stop_price is None or position.initial_stop_price is None:
             return None
@@ -1482,7 +1563,7 @@ class RiskEngine:
             return None
 
         candidate = max(
-            price - config.trailing_atr_multiple * atr,
+            price - effective_mult * atr,
             position.avg_entry_price,
         )
         candidate = round(candidate, 2)

@@ -979,10 +979,13 @@ def _run_forward_backtest(
 
 def _strategy_posture(strategy_name: str, market_outlook: Mapping[str, Any]) -> str:
     regime = market_outlook.get("regime", "haussier")
+    vol_20d = float(market_outlook.get("vol_20d", 0.15))
     if strategy_name == "shield_sword":
         if regime == "baissier":
-            return "Bouclier défensif maximal (SPY < SMA 200)"
-        return "70 % Bouclier + 30 % Top 3 offensif (rebalancement mensuel)"
+            return "Bouclier défensif maximal 100 % SGOV (SPY < SMA 200)"
+        if regime == "haussier" and vol_20d <= 0.22:
+            return "Passage dynamique 50 % Bouclier / 50 % Épée Top 3 (haussier fort)"
+        return "Passage dynamique 70 % Bouclier / 30 % Épée Top 3 (haussier prudent)"
     if strategy_name == "donchian_breakout":
         return "Achats sur cassure 20j (> SMA 200), sorties sur canal bas 10j"
     if strategy_name == "relative_momentum":

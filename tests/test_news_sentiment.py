@@ -36,7 +36,7 @@ from trading_bot.risk.engine import (
 
 NOW = datetime(2024, 1, 10, 15, 0, tzinfo=UTC)
 SESSION = date(2024, 1, 10)
-MODEL = "google/gemini-3.8-flash"
+MODEL = "deepseek/deepseek-v4.1-flash-1017"
 
 
 # ---------------------------------------------------------------------------
@@ -747,6 +747,21 @@ def test_prompt_stays_bounded(tmp_path: Path) -> None:
     assert len(articles[0].as_prompt_text()) < 1200
 
 
+def test_openrouter_payload_sets_bounded_max_tokens(tmp_path: Path) -> None:
+    """max_tokens est borné pour éviter les erreurs 402 sur OpenRouter."""
+    transport = FakeTransport(body=llm_body(0.1))
+    analyzer = make_analyzer(
+        tmp_path,
+        articles={"NVDA": [make_article(1)]},
+        transport=transport,
+    )
+    analyzer.assess(["NVDA"], now=NOW)
+    assert len(transport.calls) == 1
+    max_tokens = transport.calls[0]["payload"].get("max_tokens")
+    assert isinstance(max_tokens, int)
+    assert 0 < max_tokens <= 1024
+
+
 # ---------------------------------------------------------------------------
 # Déterminisme du backtest
 # ---------------------------------------------------------------------------
@@ -854,3 +869,116 @@ def test_fresh_assessment_is_still_reused(tmp_path: Path) -> None:
 
     assert result.sentiment_score == pytest.approx(-0.72)
     assert result.updated_at == fresh.updated_at
+
+
+# ---------------------------------------------------------------------------
+# Univers dynamique (découverte de percées et retrait des titres inutiles)
+# ---------------------------------------------------------------------------
+class _MarketNewsClient:
+    """Doublure minimale du fil marché Alpaca News (sans filtre de symboles)."""
+
+    def __init__(self, articles: list[dict[str, Any]]) -> None:
+        self._articles = articles
+
+    def get_news(self, request: Any) -> dict[str, Any]:
+        sym = getattr(request, "symbols", None)
+        if sym:
+            filtered = [a for a in self._articles if sym in a.get("symbols", [])]
+            return {"data": {"news": filtered}}
+        return {"data": {"news": self._articles}}
+
+
+def test_discover_candidates_promotes_breakouts_and_excludes_base(tmp_path: Path) -> None:
+    """Le scanner marché repère les percées hors univers de base et ignore les autres."""
+    market_articles = [
+        make_article(101, headline="CRWD explose après des résultats records", symbols=("CRWD",)),
+        make_article(102, headline="CRWD relève fortement ses prévisions annuelles", symbols=("CRWD",)),
+        make_article(103, headline="NVDA annonce une nouvelle puce", symbols=("NVDA",)),
+        make_article(104, headline="BABA recule sur des craintes réglementaires", symbols=("BABA",)),
+    ]
+    calls: list[str] = []
+
+    def transport(url: str, payload: Mapping[str, Any], headers: Mapping[str, str], timeout: float) -> tuple[int, str]:
+        prompt = payload["messages"][1]["content"]
+        calls.append(prompt)
+        if "CRWD" in prompt:
+            verdict = {"sentiment_score": 0.82, "confidence": 0.85, "is_critical_threat": False, "rationale": "Résultats explosifs"}
+        else:
+            verdict = {"sentiment_score": -0.40, "confidence": 0.75, "is_critical_threat": False, "rationale": "Pression réglementaire"}
+        return 200, json.dumps({"choices": [{"message": {"content": json.dumps(verdict)}}]})
+
+    analyzer = NewsSentimentAnalyzer(
+        state_dir=tmp_path,
+        alpaca_api_key="k",
+        alpaca_secret_key="s",
+        openrouter_api_key="or-key",
+        model=MODEL,
+        news_client=_MarketNewsClient(market_articles),
+        transport=transport,
+    )
+
+    promoted = analyzer.discover_candidates(
+        exclude={"NVDA", "SPY"},
+        now=NOW,
+        min_score=0.55,
+        min_confidence=0.65,
+    )
+
+    assert list(promoted.keys()) == ["CRWD"]
+    assert promoted["CRWD"].sentiment_score == pytest.approx(0.82)
+    assert all("NVDA" not in c for c in calls)
+
+
+def test_update_dynamic_universe_adds_filters_price_and_prunes_stale(tmp_path: Path) -> None:
+    """Ajoute les percées valides, filtre les penny stocks et retire les titres expirés/faibles."""
+    analyzer = make_analyzer(tmp_path, articles={})
+    old_entry = {
+        "OLD": {"added_at": (NOW - timedelta(days=20)).isoformat(), "last_score": 0.60},
+        "HELD": {"added_at": (NOW - timedelta(days=20)).isoformat(), "last_score": 0.60},
+        "WEAK": {"added_at": (NOW - timedelta(days=2)).isoformat(), "last_score": 0.65},
+    }
+    analyzer.save_dynamic_universe(old_entry, NOW - timedelta(days=1))
+
+    discovered = {
+        "CRWD": NewsAssessment("CRWD", 0.85, 0.80, False, "Percée", 2, NOW),
+        "PENNY": NewsAssessment("PENNY", 0.90, 0.85, False, "Hype", 2, NOW),
+    }
+    weak_note = NewsAssessment("WEAK", -0.55, 0.80, False, "Dégradation", 1, NOW)
+
+    active, added, removed = analyzer.update_dynamic_universe(
+        base_symbols=["NVDA"],
+        open_positions=["HELD"],
+        assessments={"WEAK": weak_note},
+        discovered=discovered,
+        max_symbols=5,
+        ttl_days=14,
+        weak_threshold=-0.45,
+        price_validator=lambda sym: sym != "PENNY",
+        now=NOW,
+    )
+
+    assert active == ["CRWD", "HELD"]
+    assert added == ["CRWD"]
+    assert removed == ["OLD", "WEAK"]
+
+
+def test_evaluate_news_weak_exit_closes_stagnant_but_keeps_winners_and_defensive() -> None:
+    """Clôture les lignes stagnantes/perdantes sur news négative ou percée dynamique invalidée."""
+    engine = RiskEngine(RiskConfig(news_weak_exit_threshold=-0.45))
+
+    losing_pos = Position(symbol="AMD", qty=10.0, avg_entry_price=150.0, current_price=145.0)
+    bad_news = NewsAssessment("AMD", -0.55, 0.80, False, "Perspectives dégradées", 2, NOW)
+    dec = engine.evaluate_news_weak_exit(losing_pos, news=bad_news, price=145.0, now=NOW)
+    assert dec is not None and dec.approved and dec.reason == "news_weak_exit"
+
+    winner_pos = Position(symbol="NVDA", qty=10.0, avg_entry_price=100.0, current_price=115.0)
+    assert engine.evaluate_news_weak_exit(winner_pos, news=bad_news, price=115.0, now=NOW) is None
+
+    defensive_pos = Position(symbol="KO", qty=10.0, avg_entry_price=100.0, current_price=98.0)
+    assert engine.evaluate_news_weak_exit(defensive_pos, news=bad_news, price=98.0, now=NOW) is None
+
+    dyn_pos = Position(symbol="CRWD", qty=5.0, avg_entry_price=300.0, current_price=290.0)
+    dec_dyn = engine.evaluate_news_weak_exit(
+        dyn_pos, news=None, price=290.0, now=NOW, momentum_score=-0.3, is_dynamic=True
+    )
+    assert dec_dyn is not None and dec_dyn.approved and dec_dyn.reason == "dynamic_symbol_obsolete"

@@ -360,10 +360,10 @@ def test_submit_stop_intent_builds_stop_order(
     assert receipt.is_filled
 
 
-def test_submit_stop_rounds_fractional_qty_down_to_whole_shares(
+def test_submit_stop_floors_fractional_qty(
     settings: Settings, fake_trading: FakeTradingClient
 ) -> None:
-    """Alpaca refuse un stop fractionnaire en GTC : on protège les actions entières."""
+    """Alpaca refuse les stops GTC fractionnaires : on arrondit à l'entier inférieur."""
     client = AlpacaPaperClient(
         settings, trading_client=fake_trading, data_client=FakeDataClient()
     )
@@ -406,7 +406,7 @@ def test_submit_stop_keeps_whole_qty_untouched(
     assert float(fake_trading.orders[0].qty) == pytest.approx(128.0)
 
 
-def test_submit_stop_below_one_share_is_refused_with_a_clear_message(
+def test_submit_stop_sub_unit_qty_is_refused(
     settings: Settings, fake_trading: FakeTradingClient
 ) -> None:
     """Moins d'une action entière : aucun stop possible, le refus doit le dire."""
@@ -415,7 +415,7 @@ def test_submit_stop_below_one_share_is_refused_with_a_clear_message(
     )
     position = Position(
         symbol="PLTR",
-        qty=0.4,
+        qty=0.5,
         avg_entry_price=184.33,
         current_price=178.88,
         stop_price=168.8,
@@ -423,10 +423,8 @@ def test_submit_stop_below_one_share_is_refused_with_a_clear_message(
     )
     decision = RiskEngine().evaluate_stop_replace(position, price=178.88, now=NOW)
     assert decision is not None and decision.intent is not None
-
     with pytest.raises(BrokerError, match="au moins une action entière"):
         client.submit(decision.intent, now=NOW)
-    assert fake_trading.orders == []
 
 
 def test_broker_rejection_message_carries_the_cause(

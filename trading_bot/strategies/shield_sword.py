@@ -19,6 +19,7 @@ Philosophie :
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from datetime import date, datetime, timedelta
 from typing import ClassVar, Final
@@ -27,11 +28,17 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from trading_bot.data.loader import compute_atr
+from trading_bot.data.loader import compute_atr, momentum_zscores
 from trading_bot.strategies.base import SignalType, Strategy, StrategyError
 
 #: Séances de bourse par mois, pour convertir ``sword_rebalance_days`` en mois.
 _SESSIONS_PER_MONTH: Final[float] = 21.0
+#: Rendement minimal sur 60 séances (+1 %, soit ~4 % annualisé) pour justifier
+#: de sortir du Bouclier sans risque (SGOV) vers une action offensive.
+_MIN_FAST_RETURN: Final[float] = 0.01
+#: Seuil de rupture franche du benchmark sous sa SMA(200) (-3 %) autorisant
+#: un repli défensif anticipé en cours de mois sans whipsaw sur un simple contact.
+_MIDMONTH_BEAR_BREAK_RATIO: Final[float] = 0.97
 
 
 class ShieldSwordParams(BaseModel):
@@ -51,6 +58,10 @@ class ShieldSwordParams(BaseModel):
     atr_length: int = Field(14, ge=2, le=100)
     sword_stop_atr_multiplier: float = Field(5.0, ge=1.0, le=20.0)
     sword_max_loss_pct: float = Field(0.12, ge=0.01, le=0.50)
+    dynamic_allocation: bool = True
+    strong_bull_sword_pct: float = Field(0.50, ge=0.0, le=1.0)
+    strong_bull_sma: int = Field(50, ge=5, le=200)
+    strong_bull_max_vol: float = Field(0.22, ge=0.05, le=1.0)
     shield_symbol: str = "SGOV"
     shield_symbols: tuple[str, ...] = ("SGOV", "BRK.B", "WMT", "KO")
 
@@ -95,6 +106,93 @@ class ShieldSwordStrategy(Strategy):
     def params(self) -> ShieldSwordParams:
         """Paramètres effectifs de la stratégie."""
         return self._params
+
+    def allocation_schedule(
+        self, benchmark: pd.DataFrame | None = None
+    ) -> pd.DataFrame:
+        """Calcule l'allocation dynamique (shield_pct, sword_pct, regime) par séance.
+
+        Sans lookahead : la ligne ``t`` n'utilise que les clôtures du benchmark
+        jusqu'à ``t`` inclus.
+
+        Trois paliers :
+        * **strong_bull** : ``SPY > SMA200`` et ``SPY > SMA50`` avec volatilité
+          20j annualisée ``<= strong_bull_max_vol`` → Épée portée à
+          ``strong_bull_sword_pct`` (50 % par défaut), Bouclier à ``1 - sword``.
+        * **cautious_bull** : ``SPY > SMA200`` mais tendance courte fragile ou
+          volatilité élevée (ou ``dynamic_allocation=False``) → base ``70 / 30``.
+        * **bear** : ``SPY <= SMA200`` → ``99,5 %`` Bouclier, ``0 %`` Épée.
+        """
+        close: pd.Series | None = None
+        if benchmark is not None and not benchmark.empty and "close" in benchmark.columns:
+            close = benchmark["close"].astype(float)
+        elif self._benchmark_close is not None and not self._benchmark_close.empty:
+            close = self._benchmark_close.astype(float)
+
+        base_shield = self._params.shield_allocation_pct
+        base_sword = self._params.sword_allocation_pct
+        if close is None or close.empty:
+            return pd.DataFrame(
+                columns=["shield_pct", "sword_pct", "regime"],
+                index=pd.DatetimeIndex([], tz="UTC"),
+            )
+
+        sma_long = close.rolling(self._params.benchmark_trend_sma).mean()
+        sma_short = close.rolling(self._params.strong_bull_sma).mean()
+        vol_20 = close.pct_change().rolling(20).std() * math.sqrt(252.0)
+
+        strong_sword = max(base_sword, min(self._params.strong_bull_sword_pct, 1.0))
+        strong_shield = max(0.0, 1.0 - strong_sword)
+
+        shield_vals = np.full(len(close), base_shield, dtype=float)
+        sword_vals = np.full(len(close), base_sword, dtype=float)
+        regimes = np.full(len(close), "cautious_bull", dtype=object)
+
+        sma_long_ready = sma_long.notna().to_numpy(dtype=bool)
+        is_bear = sma_long_ready & (close <= sma_long).to_numpy(dtype=bool)
+        shield_vals[is_bear] = max(base_shield, 0.995)
+        sword_vals[is_bear] = 0.0
+        regimes[is_bear] = "bear"
+
+        if self._params.dynamic_allocation and strong_sword > base_sword:
+            vol_ok = vol_20.isna() | (vol_20 <= self._params.strong_bull_max_vol)
+            is_strong_bull = (
+                sma_long_ready
+                & sma_short.notna().to_numpy(dtype=bool)
+                & (close > sma_long).to_numpy(dtype=bool)
+                & (close > sma_short).to_numpy(dtype=bool)
+                & vol_ok.to_numpy(dtype=bool)
+            )
+            shield_vals[is_strong_bull] = strong_shield
+            sword_vals[is_strong_bull] = strong_sword
+            regimes[is_strong_bull] = "strong_bull"
+
+        return pd.DataFrame(
+            {
+                "shield_pct": shield_vals,
+                "sword_pct": sword_vals,
+                "regime": regimes,
+            },
+            index=close.index,
+        )
+
+    def current_allocation(
+        self, benchmark: pd.DataFrame | None = None
+    ) -> tuple[float, float, str]:
+        """Retourne ``(shield_pct, sword_pct, regime)`` pour la dernière barre achevée."""
+        schedule = self.allocation_schedule(benchmark)
+        if schedule.empty:
+            return (
+                self._params.shield_allocation_pct,
+                self._params.sword_allocation_pct,
+                "cautious_bull",
+            )
+        last = schedule.iloc[-1]
+        return (
+            float(last["shield_pct"]),
+            float(last["sword_pct"]),
+            str(last["regime"]),
+        )
 
     @property
     def warmup_bars(self) -> int:
@@ -191,14 +289,14 @@ class ShieldSwordStrategy(Strategy):
         ret_fast: float,
         composite: float,
     ) -> bool:
-        """Tendance haussière, momentum positif et marché porteur : critères d'entrée."""
+        """Tendance haussière, momentum supérieur au taux sans risque et marché porteur."""
         if not benchmark_bull:
             return False
         if not (
             pd.notna(close) and pd.notna(sma) and pd.notna(ret_fast) and pd.notna(composite)
         ):
             return False
-        return bool(close > sma and ret_fast > 0.0 and composite > 0.0)
+        return bool(close > sma and ret_fast > _MIN_FAST_RETURN and composite > 0.0)
 
     def set_start_date(self, start_date: datetime | date | str | None) -> None:
         """Fixe la date de début de simulation pour aligner les rebalancements."""
@@ -257,10 +355,13 @@ class ShieldSwordStrategy(Strategy):
             closes[sym] = c
             smas[sym] = c.rolling(self._params.sword_trend_sma).mean()
             r60 = (c - c.shift(self._params.fast_mom)) / c.shift(self._params.fast_mom)
-            r120 = (c - c.shift(self._params.slow_mom)) / c.shift(self._params.slow_mom)
-            daily_ret = c.pct_change()
-            v60 = daily_ret.rolling(self._params.vol_length).std()
-            scores[sym] = (0.6 * r60 + 0.4 * r120) / v60
+            z_fast, z_slow = momentum_zscores(
+                c,
+                fast_length=self._params.fast_mom,
+                slow_length=self._params.slow_mom,
+                vol_length=self._params.vol_length,
+            )
+            scores[sym] = 0.6 * z_fast + 0.4 * z_slow
             ret60s[sym] = r60
 
         if not scores:
@@ -337,11 +438,13 @@ class ShieldSwordStrategy(Strategy):
         r60 = (close - close.shift(self._params.fast_mom)) / close.shift(
             self._params.fast_mom
         )
-        r120 = (close - close.shift(self._params.slow_mom)) / close.shift(
-            self._params.slow_mom
+        z_fast, z_slow = momentum_zscores(
+            close,
+            fast_length=self._params.fast_mom,
+            slow_length=self._params.slow_mom,
+            vol_length=self._params.vol_length,
         )
-        v60 = close.pct_change().rolling(self._params.vol_length).std()
-        out["composite_mom"] = (0.6 * r60 + 0.4 * r120) / v60
+        out["composite_mom"] = 0.6 * z_fast + 0.4 * z_slow
         out["ret_60"] = r60
         atr = compute_atr(bars, length=self._params.atr_length)
         out["atr"] = atr
@@ -357,8 +460,12 @@ class ShieldSwordStrategy(Strategy):
             bench_c = self._benchmark_close.reindex(out.index, method="ffill")
             bench_sma = bench_c.rolling(self._params.benchmark_trend_sma).mean()
             out["benchmark_bull"] = (bench_c > bench_sma).fillna(False)
+            out["benchmark_bear_break"] = (
+                bench_c < bench_sma * _MIDMONTH_BEAR_BREAK_RATIO
+            ).fillna(False)
         else:
             out["benchmark_bull"] = True
+            out["benchmark_bear_break"] = False
 
         warmup_idx = out.index[: self.warmup_bars]
         out.loc[warmup_idx, list(self.indicator_columns)] = np.nan
@@ -415,6 +522,15 @@ class ShieldSwordStrategy(Strategy):
                 )
             signals.iloc[position] = SignalType.BUY if selected else SignalType.SELL
 
+        # Repli défensif anticipé en cours de mois si le benchmark casse
+        # franchement sous sa SMA(200) (-3 %) : évite d'attendre 3 semaines
+        # lors d'un krach soudain tout en ignorant les simples contacts.
+        bear_break = prepared.get("benchmark_bear_break")
+        if bear_break is not None:
+            for position in np.flatnonzero(bear_break.to_numpy(dtype=bool)):
+                if position >= self.warmup_bars:
+                    signals.iloc[position] = SignalType.SELL
+
         return signals
 
     def conviction(self, prepared: pd.DataFrame, action: SignalType) -> float:
@@ -462,6 +578,8 @@ class ShieldSwordStrategy(Strategy):
             "strategy": self.name,
             "shield_allocation": f"{self._params.shield_allocation_pct:.0%}",
             "sword_allocation": f"{self._params.sword_allocation_pct:.0%}",
+            "dynamic_allocation": str(self._params.dynamic_allocation),
+            "strong_bull_sword": f"{self._params.strong_bull_sword_pct:.0%}",
             "sword_top_n": str(self._params.sword_top_n),
             "rebalance_days": str(self._params.sword_rebalance_days),
             "trend_sma": str(self._params.sword_trend_sma),

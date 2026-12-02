@@ -470,6 +470,38 @@ def cmd_news(args: argparse.Namespace) -> int:
 
     analyzer.assess(symbols, now=get_online_now(), on_progress=emit)
 
+    if getattr(args, "discover", False) or settings.dynamic_universe_enabled:
+        now_dt = get_online_now()
+        excluded = (
+            set(settings.symbols)
+            | set(settings.safe_haven_symbols)
+            | {settings.benchmark_symbol, settings.risk.shield_symbol}
+        )
+        print("\nDécouverte marché (fil d'actualités global) :", flush=True)
+        discovered = analyzer.discover_candidates(
+            exclude=excluded,
+            now=now_dt,
+            limit=settings.dynamic_universe_scan_limit,
+            max_candidates=settings.dynamic_universe_max_symbols,
+            min_score=settings.dynamic_universe_min_score,
+            min_confidence=settings.dynamic_universe_min_confidence,
+        )
+        if not discovered:
+            print("  Aucune nouvelle percée au-dessus des seuils.", flush=True)
+        else:
+            for sym, note in discovered.items():
+                print(
+                    _format_news_row(sym, note, panic=panic, engine=engine),
+                    flush=True,
+                )
+        dynamic_entries = analyzer.load_dynamic_universe()
+        if dynamic_entries:
+            print(
+                f"Univers dynamique actif ({len(dynamic_entries)}) : "
+                f"{', '.join(sorted(dynamic_entries))}",
+                flush=True,
+            )
+
     if not analyzer.llm_enabled:
         print("\n(Attention : aucune clé OpenRouter, les scores sont neutres.)")
     return 0
@@ -910,6 +942,11 @@ def build_parser() -> argparse.ArgumentParser:
     news.add_argument(
         "--symbols",
         help="tickers à noter, séparés par des virgules (défaut : l'univers)",
+    )
+    news.add_argument(
+        "--discover",
+        action="store_true",
+        help="scanner le fil d'actualités global pour repérer de nouveaux titres",
     )
     news.add_argument("--log-level", choices=["DEBUG", "INFO", "WARNING", "ERROR"])
     news.set_defaults(func=cmd_news)

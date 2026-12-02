@@ -7,16 +7,37 @@ const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
 function toast(text, kind = 'info') {
   const container = $('#toast-container');
+  if (!container) return;
   const el = document.createElement('div');
   el.className = 'toast ' + kind;
-  el.textContent = text;
-  container.appendChild(el);
-  setTimeout(() => {
+  const span = document.createElement('span');
+  span.textContent = text;
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'toast-close';
+  closeBtn.setAttribute('aria-label', 'Fermer la notification');
+  closeBtn.textContent = '×';
+  const dismiss = () => {
     el.style.opacity = '0';
     el.style.transform = 'translateX(20px)';
     el.style.transition = 'all 0.3s ease';
     setTimeout(() => el.remove(), 300);
-  }, 4000);
+  };
+  closeBtn.addEventListener('click', dismiss);
+  el.appendChild(span);
+  el.appendChild(closeBtn);
+  container.appendChild(el);
+  const scheduleDismiss = () => {
+    setTimeout(() => {
+      if (!el.isConnected) return;
+      if (el.matches(':focus-within') || el.matches(':hover')) {
+        scheduleDismiss();
+        return;
+      }
+      dismiss();
+    }, 4500);
+  };
+  scheduleDismiss();
 }
 
 function setLoading(btnId, isLoading, text = null) {
@@ -47,7 +68,7 @@ const STRATEGIES = {
   },
   shield_sword: {
     name: "Bouclier + Épée", code: "shield_sword",
-    desc: "80 % en actifs ultra-défensifs (cash/safe haven) pour sanctuariser le capital, 20 % sur le Top 3 des actions en plus forte tendance avec rebalancement mensuel (20 jours)."
+    desc: "Allocation dynamique SGOV / Top 3 momentum : 50 % Bouclier / 50 % Épée en marché haussier fort, 70 % / 30 % en haussier prudent, et 100 % Bouclier en baissier (rebalancement mensuel, stop large 5×ATR)."
   }
 };
 function esc(v) {
@@ -96,13 +117,19 @@ const frDateTime = (iso) => {
   return isNaN(d) ? String(iso) : d.toLocaleString("fr-FR");
 };
 
-function msg(id, text, kind, { silent = false } = {}) {
-  if (!silent && (kind === 'ok' || kind === 'err')) {
+function msg(id, text, kind, { silent = false, loading = false } = {}) {
+  if (!silent && text && (kind === 'ok' || kind === 'err')) {
     toast(text, kind);
   }
   const el = $("#" + id);
   if (!el) return;
-  el.className = "msg " + kind;
+  el.style.removeProperty("display");
+  if (!text) {
+    el.className = "msg";
+    el.textContent = "";
+    return;
+  }
+  el.className = "msg " + kind + (loading ? " is-loading" : "");
   el.textContent = text;
 }
 async function api(path, body) {
@@ -114,13 +141,25 @@ async function api(path, body) {
   return data;
 }
 async function pollJob(jobId, onTick) {
+  const startedAt = Date.now();
   for (;;) {
     const snap = await api("/api/job/" + jobId);
     if (snap.status === "failed") throw new Error(snap.error || "La tâche a échoué.");
     if (snap.status === "done") return snap.result;
-    if (onTick) onTick();
+    if (onTick) {
+      const elapsedSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+      onTick(elapsedSec);
+    }
     await new Promise(r => setTimeout(r, 900));
   }
+}
+
+function placeChartTip(tip, rectWidth, px) {
+  const tipWidth = tip.offsetWidth || 190;
+  const maxLeft = Math.max(8, rectWidth - tipWidth - 8);
+  const preferred = px + 14 > maxLeft ? px - tipWidth - 14 : px + 14;
+  tip.style.left = Math.min(maxLeft, Math.max(8, preferred)) + "px";
+  tip.style.top = "6px";
 }
 
 /* ---------------- Onglets ---------------- */
@@ -139,9 +178,20 @@ function activateTab(btn, { focus = false } = {}) {
   document.querySelectorAll("section[role='tabpanel']").forEach(section => {
     section.classList.toggle("active", section.id === panelId);
   });
+  if (typeof btn.scrollIntoView === "function") {
+    btn.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
   if (panelId === "history") loadHistory(true);
   if (focus) btn.focus();
 }
+
+document.addEventListener("click", (event) => {
+  const gotoBtn = event.target.closest("[data-goto-tab]");
+  if (!gotoBtn) return;
+  const targetTab = gotoBtn.getAttribute("data-goto-tab");
+  const tabBtn = document.querySelector(`nav button[data-tab="${targetTab}"]`);
+  if (tabBtn) activateTab(tabBtn, { focus: true });
+});
 
 TAB_BUTTONS.forEach((btn, index) => {
   btn.addEventListener("click", () => activateTab(btn));
@@ -220,10 +270,29 @@ function renderHalt(state) {
     });
   }
 }
+
+function renderMarketClosure(marketStatus) {
+  const el = $("#market-closure-banner");
+  if (!el) return;
+  if (!marketStatus || marketStatus.is_open) {
+    el.innerHTML = "";
+    return;
+  }
+  const msgText = marketStatus.message || "Marché fermé";
+  el.innerHTML = `<div class="banner warn">
+    <b>${esc(msgText)}</b>
+  </div>`;
+}
 function renderPositions(rows, equity = 0) {
   const el = $("#positions");
-  if (!rows.length) { el.innerHTML = `<p class="skel">Aucune position pour l'instant. Le robot n'achète que lorsque sa méthode lui donne un signal d'achat.</p>`; return; }
-  el.innerHTML = `<div class="table-wrap"><table><thead><tr>
+  if (!rows.length) {
+    el.innerHTML = `<div class="empty-state">
+      <b>Aucune position ouverte</b>
+      <p>Le robot conserve 100 % des liquidités en attente d'un signal d'achat validé par la stratégie et le filtre d'actualités.</p>
+    </div>`;
+    return;
+  }
+  el.innerHTML = `<div class="table-wrap" tabindex="0" role="region" aria-label="Positions détenues"><table><thead><tr>
     <th scope="col">Action</th><th class="num" scope="col">Quantité</th><th class="num" scope="col">Prix d'achat</th><th class="num" scope="col">Prix actuel</th>
     <th class="num" scope="col">Gains / pertes</th><th class="num" scope="col">Filet (stop)</th><th scope="col">Statut</th></tr></thead><tbody>
     ${rows.map(p => {
@@ -231,21 +300,80 @@ function renderPositions(rows, equity = 0) {
       const stopDist = (p.stop_price && p.current_price > 0)
         ? `<br><small class="small">${(((p.stop_price - p.current_price) / p.current_price) * 100).toFixed(1).replace(".", ",")} %</small>`
         : "";
-      // Une position sans stop n'est pas un détail d'affichage : sans ordre chez
-      // le courtier, rien ne la protège si le marché plonge sans le robot.
       const bare = !p.is_shield && !p.stop_price;
+      const dynBadge = p.is_dynamic
+        ? ` <span class="badge ok" title="${esc(p.dynamic_rationale || "Ajoutée par le scanner d'actualités marché")}">Découverte news</span>`
+        : "";
+      const weakBadge = p.news_weak
+        ? ` <span class="badge warn" title="${esc(p.news_rationale || "Actualités dégradées : risque de clôture si la ligne stagne")}">News dégradée (${p.news_score != null ? (p.news_score >= 0 ? "+" : "") + p.news_score : ""})</span>`
+        : "";
       const statut = p.is_shield
         ? `<span class="badge ok">Bouclier</span>`
         : bare
           ? `<span class="badge warn">Sans filet</span>`
           : (p.partial_tp_taken ? `<span class="badge ok">TP 50 % pris (Break-Even)</span>` : `<span class="badge">Actif</span>`);
-      return `<tr><td><b>${esc(p.symbol)}</b>${weightPct ? `<br><small class="small">${weightPct}</small>` : ""}</td>
+      return `<tr><td><b>${esc(p.symbol)}</b>${dynBadge}${weightPct ? `<br><small class="small">${weightPct}</small>` : ""}</td>
       <td class="num">${p.qty}<br><small class="small">${money(p.value)}</small></td><td class="num">${money2(p.entry_price)}</td><td class="num">${money2(p.current_price)}</td>
       <td class="num ${cls(p.pnl)}">${money2(p.pnl)}<br><small>${pct(p.pnl_pct)}</small></td>
       <td class="num">${p.is_shield ? "—<br><small>sans stop</small>" : (p.stop_price ? money2(p.stop_price) + stopDist : "<span class=\"neg\">aucun</span>")}</td>
-      <td>${statut}</td></tr>`;
+      <td>${statut}${weakBadge}</td></tr>`;
     }).join("")}
     </tbody></table></div>`;
+}
+
+function renderDynamicUniverse(dyn) {
+  const dashEl = $("#dynamic-universe-panel");
+  const setEl = $("#settings-dynamic-universe");
+  if (!dyn) {
+    if (dashEl) dashEl.innerHTML = "";
+    if (setEl) setEl.innerHTML = "";
+    return;
+  }
+  const entries = dyn.entries || [];
+  const stateBadge = dyn.enabled
+    ? `<span class="badge ok">Scanner actif (max ${dyn.max_symbols || 5})</span>`
+    : `<span class="badge hold">Scanner inactif</span>`;
+  const chipsHtml = entries.length
+    ? `<div class="dyn-capsules">${entries.map(e => {
+        const sVal = Number(e.score || 0);
+        const sStr = (sVal >= 0 ? "+" : "") + sVal.toFixed(2);
+        const ttlStr = e.remaining_days != null ? ` · ${e.remaining_days} j restants` : "";
+        return `<div class="dyn-chip">
+          <div class="dyn-chip-top">
+            <span class="dyn-chip-sym">${esc(e.symbol)} <span class="badge ok">${sStr}</span><small class="small">${esc(ttlStr)}</small></span>
+            <span class="dyn-chip-actions">
+              <button type="button" class="dyn-chip-btn" data-dyn-action="promote" data-dyn-symbol="${esc(e.symbol)}" title="Figer définitivement dans .env">+ Figer</button>
+              <button type="button" class="dyn-chip-btn" data-dyn-action="remove" data-dyn-symbol="${esc(e.symbol)}" title="Retirer de l'univers dynamique" aria-label="Retirer ${esc(e.symbol)}">×</button>
+            </span>
+          </div>
+          ${e.rationale ? `<p class="dyn-chip-reason">${esc(e.rationale)}</p>` : ""}
+        </div>`;
+      }).join("")}</div>`
+    : `<p class="small hint" style="margin:4px 0 0">Aucune action dynamique en surveillance pour l'instant. Le scanner ajoute automatiquement les titres qui percent dans l'actualité (score ≥ +0,55) et les retire s'ils s'essoufflent.</p>`;
+
+  if (dashEl) {
+    dashEl.innerHTML = `<div class="dyn-panel">
+      <div class="dyn-header">
+        <div class="dyn-title-group">
+          <b>Découvertes news (univers dynamique)</b>
+          ${stateBadge}
+        </div>
+        <button type="button" class="secondary" id="btn-scan-news">Scanner les news marché</button>
+      </div>
+      ${chipsHtml}
+    </div>`;
+  }
+  if (setEl) {
+    setEl.innerHTML = `<div class="dyn-panel">
+      <div class="dyn-header">
+        <div class="dyn-title-group">
+          <b>Actions temporaires découvertes par le bot de news</b>
+          ${stateBadge}
+        </div>
+      </div>
+      ${chipsHtml}
+    </div>`;
+  }
 }
 function renderAllocation(account, positions, settings) {
   const el = $("#allocation-bar");
@@ -290,31 +418,52 @@ function renderAutomation(a) {
   if (!a) return;
   const nextText = a.next_run ? frWhen(a.next_run) : "séance US ouvrée";
   const stratText = STRATEGIES[a.strategy]?.name || a.strategy;
-  const timerBadge = a.timer_active ? `<span class="badge ok">Cycle complet (15h55 NY / 21h55 Paris)</span>` : `<span class="badge warn">Cycle complet inactif</span>`;
-  const watchBadge = a.watch_timer_active ? `<span class="badge ok">Vigie horaire (10h-15h NY / 16h-21h Paris)</span>` : `<span class="badge warn">Vigie inactif</span>`;
-  const content = (a.timer_active || a.watch_timer_active)
-    ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">${timerBadge} ${watchBadge}</div>Prochain réveil : <b>${esc(nextText)}</b> — méthode : <b>${esc(stratText)}</b>`
-    : `<span class="badge warn">Inactif</span> Le robot ne se réveille pas tout seul. Ouvrez l'onglet « Piloter » pour l'activer.`;
-  $("#automation-mini").innerHTML = content;
-  $("#automation-state").innerHTML = content;
+  const timerBadge = a.timer_active ? `<span class="badge ok">Cycle complet (15h55 NY)</span>` : `<span class="badge warn">Cycle complet inactif</span>`;
+  const watchBadge = a.watch_timer_active ? `<span class="badge ok">Vigie horaire (10h-15h NY)</span>` : `<span class="badge warn">Vigie inactif</span>`;
+  const miniContent = (a.timer_active || a.watch_timer_active)
+    ? `${timerBadge} ${watchBadge} <span>Méthode : <b>${esc(stratText)}</b></span>`
+    : `<span class="badge warn">Automatisation inactive</span>`;
+  const fullContent = (a.timer_active || a.watch_timer_active)
+    ? `<div class="badge-row hint-tight">${timerBadge} ${watchBadge}</div><p class="small hint-xs">Prochain réveil : <b>${esc(nextText)}</b> · méthode : <b>${esc(stratText)}</b></p>`
+    : `<div class="empty-state"><b>Pilotage automatique inactif</b><p>Le robot ne se réveille pas tout seul. Choisissez une stratégie ci-dessus puis cliquez sur « Activer / mettre à jour ».</p></div>`;
+  const miniEl = $("#automation-mini");
+  if (miniEl) miniEl.innerHTML = miniContent;
+  const fullEl = $("#automation-state");
+  if (fullEl) fullEl.innerHTML = fullContent;
 }
 let lastKnownInitialEquity = 100000;
 let refreshInFlight = false;
+let prevPositionSymbols = null;
+let prevDynamicSymbols = null;
 
-const FORM_FIELDS = [
+const SETTINGS_FIELDS = [
   "#set-symbols",
+  "#set-webhook-format",
+  "#set-webhook-url",
+  "#set-webhook-chat",
+  "#set-webhook-token",
+  "#set-cash-floor",
+  "#set-equity-floor"
+];
+const FORM_FIELDS = [
+  ...SETTINGS_FIELDS,
   "#bt-symbols",
   "#pred-symbols",
-  "#set-webhook-format",
-  "#set-webhook-chat",
-  "#set-cash-floor",
-  "#set-equity-floor",
   "#auto-strategy"
 ];
+function updateSettingsDirtyBadge() {
+  const badge = $("#settings-dirty-badge");
+  if (!badge) return;
+  const isDirty = SETTINGS_FIELDS.some(sel => $(sel)?.dataset.dirty === "1");
+  badge.hidden = !isDirty;
+}
 for (const sel of FORM_FIELDS) {
   const el = $(sel);
   if (!el) continue;
-  const markDirty = () => { el.dataset.dirty = "1"; };
+  const markDirty = () => {
+    el.dataset.dirty = "1";
+    updateSettingsDirtyBadge();
+  };
   el.addEventListener("input", markDirty);
   el.addEventListener("change", markDirty);
 }
@@ -329,6 +478,7 @@ function clearDirtyFields(selectors) {
     const el = $(sel);
     if (el) delete el.dataset.dirty;
   }
+  updateSettingsDirtyBadge();
 }
 
 function setPill(id, text, state) {
@@ -394,13 +544,19 @@ async function refreshStatus({ silent = false } = {}) {
   refreshInFlight = true;
   try {
     const s = await api("/api/status");
+    const syncEl = $("#last-sync");
+    if (syncEl) {
+      const nowStr = new Date().toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      syncEl.textContent = `Maj ${nowStr}`;
+    }
     if (s.error) {
       msg("dashboard-msg", s.error, "err", { silent });
       $("#market-state").textContent = "indisponible (erreur de connexion)";
+      renderMarketClosure(null);
     } else {
-      const dm = $("#dashboard-msg");
-      if (dm) dm.style.display = "none";
-      $("#market-state").textContent = s.market_open ? "OUVERT — le robot peut agir" : "fermé — le robot attend";
+      msg("dashboard-msg", "", "");
+      $("#market-state").textContent = s.market_open ? "OUVERT (le robot peut agir)" : (s.market_status?.message || "fermé (le robot attend)");
+      renderMarketClosure(s.market_status);
     }
     if (s.state) {
       if (s.state.day_start_equity && s.state.day_start_equity > 0) {
@@ -417,7 +573,7 @@ async function refreshStatus({ silent = false } = {}) {
       const cashText = money(s.account.cash);
       const floor = s.settings && s.settings.withdrawable_cash_floor_usd ? s.settings.withdrawable_cash_floor_usd : 0;
       $("#t-cash").innerHTML = floor > 0
-        ? `${cashText}<br><span class="small hint" style="font-size:11px;font-weight:normal">dont ${money(floor)} sanctuarisé</span>`
+        ? `${cashText}<br><span class="small hint cash-subnote">dont ${money(floor)} sanctuarisé</span>`
         : cashText;
       $("#t-count").textContent = s.positions.length;
       const pnl = s.positions.reduce((acc, p) => acc + p.pnl, 0);
@@ -427,9 +583,32 @@ async function refreshStatus({ silent = false } = {}) {
     }
     renderHalt(s.state);
     renderPositions(s.positions, s.account ? s.account.equity : 0);
+    renderDynamicUniverse(s.dynamic_universe);
     renderAllocation(s.account, s.positions, s.settings);
     renderAutomation(s.automation);
     renderSummary(s);
+
+    const curPosSyms = new Set((s.positions || []).map(p => p.symbol));
+    if (prevPositionSymbols !== null) {
+      for (const sym of curPosSyms) {
+        if (!prevPositionSymbols.has(sym)) toast(`Nouvelle position ouverte : ${sym}`, "ok");
+      }
+      for (const sym of prevPositionSymbols) {
+        if (!curPosSyms.has(sym)) toast(`Position clôturée : ${sym}`, "info");
+      }
+    }
+    prevPositionSymbols = curPosSyms;
+
+    const curDynSyms = new Set(((s.dynamic_universe && s.dynamic_universe.entries) || []).map(e => e.symbol));
+    if (prevDynamicSymbols !== null) {
+      for (const sym of curDynSyms) {
+        if (!prevDynamicSymbols.has(sym)) toast(`Découverte news ajoutée à l'univers : ${sym}`, "ok");
+      }
+      for (const sym of prevDynamicSymbols) {
+        if (!curDynSyms.has(sym)) toast(`Retirée de l'univers dynamique : ${sym}`, "info");
+      }
+    }
+    prevDynamicSymbols = curDynSyms;
 
     const selWithdraw = $("#withdraw-symbol");
     if (selWithdraw && document.activeElement !== selWithdraw) {
@@ -517,7 +696,7 @@ function renderHistory(entries) {
   const el = $("#history-list");
   el.dataset.loaded = "1";
   if (!entries.length) {
-    el.innerHTML = `<div class="card"><p class="skel">Aucun cycle enregistré pour l'instant. L'historique se remplit au premier cycle : bouton « Cycle complet (compte fictif) », ou réveil automatique du prochain jour de marché.</p></div>`;
+    el.innerHTML = `<div class="card"><div class="empty-state"><b>Aucun cycle enregistré pour l'instant</b><p>L'historique se remplit dès le premier passage du robot : via l'onglet « Piloter » ou au prochain réveil automatique un jour de marché.</p></div></div>`;
     return;
   }
 
@@ -587,6 +766,15 @@ function renderHistory(entries) {
         if (signals.length) {
           lines.push(`<p class="small"><b>Signaux lus :</b> ${signals.map(([sym, act]) =>
             `<span class="badge ${SIGNAL_CLS[act] || "hold"}">${esc(sym)} : ${esc(act)}</span>`).join(" ")}</p>`);
+        }
+        const dynAdd = entry.dynamic_added || [];
+        const dynRem = entry.dynamic_removed || [];
+        if (dynAdd.length || dynRem.length) {
+          const pills = [
+            ...dynAdd.map(s => `<span class="badge ok">+ Découverte ajoutée : ${esc(s)}</span>`),
+            ...dynRem.map(s => `<span class="badge warn">− Retirée (inutile) : ${esc(s)}</span>`)
+          ];
+          lines.push(`<p class="small"><b>Univers dynamique :</b> ${pills.join(" ")}</p>`);
         }
         if (orders.length) {
           lines.push(`<p class="small"><b>Ordres transmis :</b></p><ul class="small">${orders.map(o =>
@@ -735,8 +923,7 @@ function drawHistoryChart(entries) {
     const pctDiff = initial > 0 ? (diff / initial) : 0;
     tip.innerHTML = `<b>${frDate(p.date)}${p.time ? ` à ${p.time}` : ""}</b><br>Valeur : ${money2(p.equity)}<br>Évolution : ${(diff >= 0 ? "+" : "") + money2(diff)} (${pct(pctDiff)})`;
     const px = (x(i) / W) * rect.width;
-    tip.style.left = Math.min(px + 12, Math.max(8, rect.width - 200)) + "px";
-    tip.style.top = "6px";
+    placeChartTip(tip, rect.width, px);
   }
   function onLeave() {
     tip.style.display = "none";
@@ -748,19 +935,22 @@ function drawHistoryChart(entries) {
   svg.addEventListener("mouseleave", onLeave);
   svg.addEventListener("touchstart", ev => {
     if (ev.touches && ev.touches.length > 0) onMove(ev.touches[0].clientX);
-  });
+  }, { passive: true });
+  svg.addEventListener("touchmove", ev => {
+    if (ev.touches && ev.touches.length > 0) onMove(ev.touches[0].clientX);
+  }, { passive: true });
+  svg.addEventListener("touchend", onLeave);
 }
 
 $("#btn-history-refresh").addEventListener("click", () => loadHistory(true));
 
 /* ---------------- Diagnostic ---------------- */
 $("#btn-check").addEventListener("click", async () => {
-  const btn = $("#btn-check");
   setLoading("btn-check", true, "Analyse...");
-  msg("check-msg", "Analyse en cours (quelques secondes)…", "info");
+  msg("check-msg", "Analyse des signaux et des actualités en cours…", "info", { loading: true });
   try {
     const { job } = await api("/api/check", { strategy: $("#check-strategy").value });
-    const result = await pollJob(job.id, () => msg("check-msg", "Analyse en cours (quelques secondes)…", "info"));
+    const result = await pollJob(job.id, (sec) => msg("check-msg", `Analyse en cours… (${sec} s)`, "info", { loading: true }));
     const badge = { BUY: "buy", SELL: "sell", HOLD: "hold" };
     const label = { BUY: "ACHETER", SELL: "VENDRE", HOLD: "NE RIEN FAIRE" };
     /* Note d'actualités : c'est elle qui décide si un achat passera la nuit
@@ -802,7 +992,7 @@ $("#btn-check").addEventListener("click", async () => {
 $("#btn-backtest").addEventListener("click", async () => {
   setLoading("btn-backtest", true, "Simulation…");
   $("#bt-result").innerHTML = "";
-  msg("bt-msg", "Test en cours : téléchargement des prix puis simulation, environ 30 secondes…", "info");
+  msg("bt-msg", "Téléchargement des prix historiques puis simulation…", "info", { loading: true });
   const symbols = $("#bt-symbols").value.split(",").map(s => s.trim()).filter(Boolean);
   try {
     const btEnd = $("#bt-end") ? $("#bt-end").value : "";
@@ -812,7 +1002,7 @@ $("#btn-backtest").addEventListener("click", async () => {
       start: $("#bt-start").value,
       end: btEnd || null
     });
-    const r = await pollJob(job.id, () => msg("bt-msg", "Simulation en cours…", "info"));
+    const r = await pollJob(job.id, (sec) => msg("bt-msg", `Simulation en cours… (${sec} s)`, "info", { loading: true }));
     const m = r.metrics;
     const gain = m.total_return, dd = m.max_drawdown;
     $("#bt-result").innerHTML = `
@@ -853,6 +1043,8 @@ $("#btn-backtest").addEventListener("click", async () => {
             position_trim_overweight: "écrémage surpondération (> 25 %)",
             safe_haven_unwind: "allègement défensif (achat offensif)",
             news_panic_exit: "sortie d'urgence (actualité critique)",
+            news_weak_exit: "clôture : actualités dégradées sur ligne stagnante",
+            dynamic_symbol_obsolete: "clôture : percée dynamique essoufflée",
             shield_allocation: "financement du Bouclier"
           }[t.reason] || t.reason)}</td></tr>`).join("")}
         </tbody></table></div></div>` : ""}
@@ -919,8 +1111,7 @@ function drawEquityChart(points, initial) {
     tip.style.display = "block";
     tip.innerHTML = `<b>${frDate(p.date)}</b><br>Valeur : ${money2(p.equity)}<br>Chute depuis le sommet : ${(p.drawdown_pct * 100).toFixed(1).replace(".", ",")} %`;
     const px = (x(i) / W) * rect.width;
-    tip.style.left = Math.min(px + 12, Math.max(8, rect.width - 180)) + "px";
-    tip.style.top = "6px";
+    placeChartTip(tip, rect.width, px);
   }
   function onLeave() {
     tip.style.display = "none";
@@ -1202,8 +1393,7 @@ function drawPredictionChart(points, initial) {
     tip.style.display = "block";
     tip.innerHTML = `<b>${frDate(p.date)} (J+${p.day_index})</b><br>Central : ${money(p.central_equity)}<br>Haussier : ${money(p.bull_equity)}<br>Krach : ${money(p.crash_equity)}<br>Marché : ${money(p.benchmark_equity)}`;
     const px = (x(i) / W) * rect.width;
-    tip.style.left = Math.min(px + 12, Math.max(8, rect.width - 190)) + "px";
-    tip.style.top = "6px";
+    placeChartTip(tip, rect.width, px);
   }
   function onLeave() {
     tip.style.display = "none";
@@ -1216,12 +1406,16 @@ function drawPredictionChart(points, initial) {
   svg.addEventListener("touchstart", ev => {
     if (ev.touches && ev.touches.length > 0) onMove(ev.touches[0].clientX);
   }, { passive: true });
+  svg.addEventListener("touchmove", ev => {
+    if (ev.touches && ev.touches.length > 0) onMove(ev.touches[0].clientX);
+  }, { passive: true });
+  svg.addEventListener("touchend", onLeave);
 }
 
 $("#btn-predict")?.addEventListener("click", async () => {
   setLoading("btn-predict", true, "Calcul…");
   $("#pred-result").innerHTML = "";
-  msg("pred-msg", "Croisement des actualités LLM, des krachs passés et des 4 stratégies…", "info");
+  msg("pred-msg", "Croisement des actualités LLM, des krachs passés et des 4 stratégies…", "info", { loading: true });
   const symbols = ($("#pred-symbols").value || "").split(",").map(s => s.trim()).filter(Boolean);
   try {
     const { job } = await api("/api/predict", {
@@ -1229,7 +1423,7 @@ $("#btn-predict")?.addEventListener("click", async () => {
       horizon_days: parseInt($("#pred-horizon").value, 10) || 63,
       symbols
     });
-    const r = await pollJob(job.id, () => msg("pred-msg", "Simulation des trajectoires futures…", "info"));
+    const r = await pollJob(job.id, (sec) => msg("pred-msg", `Simulation des trajectoires futures… (${sec} s)`, "info", { loading: true }));
     renderPrediction(r);
     msg("pred-msg", "Prédiction prête (purement consultative).", "ok");
   } catch (e) {
@@ -1281,14 +1475,14 @@ async function runCycle({ dryRun = false, watchOnly = false } = {}) {
   else if (dryRun) msgText = "Répétition générale en cours…";
   else msgText = "Cycle complet réel (compte fictif) en cours…";
 
-  msg("cycle-msg", msgText, "info");
+  msg("cycle-msg", msgText, "info", { loading: true });
   try {
     const { job } = await api("/api/cycle", {
       strategy: $("#auto-strategy").value,
       dry_run: dryRun,
       watch_only: watchOnly,
     });
-    const result = await pollJob(job.id);
+    const result = await pollJob(job.id, (sec) => msg("cycle-msg", `${msgText} (${sec} s)`, "info", { loading: true }));
     $("#cycle-result").innerHTML = renderCycle(result);
     msg("cycle-msg", dryRun ? "Répétition générale terminée : aucune somme engagée." : "Cycle terminé avec succès.", "ok");
     refreshStatus();
@@ -1353,13 +1547,7 @@ $("#btn-settings").addEventListener("click", async () => {
     const eqFloor = $("#set-equity-floor") ? $("#set-equity-floor").value.trim() : "";
     if (eqFloor !== "") body.equity_hard_floor_usd = eqFloor;
     const out = await api("/api/config", body);
-    clearDirtyFields([
-      "#set-symbols",
-      "#set-webhook-format",
-      "#set-webhook-chat",
-      "#set-cash-floor",
-      "#set-equity-floor"
-    ]);
+    clearDirtyFields(SETTINGS_FIELDS);
     msg("settings-msg", out.message, "ok");
     $("#set-webhook-token").value = "";
     renderResolved(out.resolved, out.warning);
@@ -1480,9 +1668,53 @@ $("#btn-refresh").addEventListener("click", () => {
   refreshStatus({ silent: false });
 });
 
+document.addEventListener("click", async (ev) => {
+  const scanBtn = ev.target.closest("#btn-scan-news");
+  if (scanBtn) {
+    setLoading("btn-scan-news", true, "Scan en cours…");
+    try {
+      const out = await api("/api/dynamic-universe/scan", {});
+      renderDynamicUniverse(out.dynamic_universe);
+      if (out.added && out.added.length) {
+        toast(`Nouvelle(s) percée(s) ajoutée(s) : ${out.added.join(", ")}`, "ok");
+      } else {
+        toast("Scan terminé : aucune nouvelle percée au-dessus des seuils.", "info");
+      }
+      refreshStatus({ silent: true });
+    } catch (e) {
+      toast(e.message, "err");
+    } finally {
+      setLoading("btn-scan-news", false);
+    }
+    return;
+  }
+  const actBtn = ev.target.closest("[data-dyn-action]");
+  if (actBtn) {
+    const action = actBtn.dataset.dynAction;
+    const symbol = actBtn.dataset.dynSymbol;
+    if (!symbol) return;
+    actBtn.disabled = true;
+    try {
+      const out = await api("/api/dynamic-universe/manage", { symbol, action });
+      renderDynamicUniverse(out.dynamic_universe);
+      if (out.symbols) {
+        setFieldIfClean("#set-symbols", out.symbols.join(", "));
+      }
+      toast(out.message, "ok");
+      refreshStatus({ silent: true });
+    } catch (e) {
+      toast(e.message, "err");
+      actBtn.disabled = false;
+    }
+  }
+});
+
 /* ---------------- Thème Clair / Sombre ---------------- */
 const themeBtn = $("#toggle-theme");
 const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
+
+const THEME_SUN_SVG = `<svg class="theme-icon" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="4"></circle><path d="M10 2v2M10 16v2M3.5 3.5l1.4 1.4M15.1 15.1l1.4 1.4M2 10h2M16 10h2M3.5 16.5l1.4-1.4M15.1 4.9l1.4-1.4"></path></svg>`;
+const THEME_MOON_SVG = `<svg class="theme-icon" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.2 12.8A7.5 7.5 0 0 1 7.2 2.8a7.5 7.5 0 1 0 10 10Z"></path></svg>`;
 
 function applyTheme(theme) {
   const root = document.documentElement;
@@ -1493,7 +1725,7 @@ function applyTheme(theme) {
   }
   if (themeBtn) {
     const isDark = theme === "dark" || (!theme && mediaQuery.matches);
-    themeBtn.textContent = isDark ? "☀" : "☾";
+    themeBtn.innerHTML = isDark ? THEME_SUN_SVG : THEME_MOON_SVG;
     themeBtn.title = theme ? (isDark ? "Passer au thème clair" : "Passer au thème sombre") : "Thème automatique (appareil)";
   }
 }

@@ -373,14 +373,14 @@ def test_market_closed_skips_cycle(settings, bot_bars) -> None:
 
 
 def test_market_closed_message_names_reason_and_reopen(settings) -> None:
-    """Le message nomme la cause réelle et le prochain instant d'ouverture."""
+    """Le message nomme la cause réelle et le prochain instant d'ouverture en heure de Paris."""
     status = MarketStatus(
         is_open=False,
         closure=MarketClosure.WEEKEND,
         next_open=datetime(2026, 11, 2, 14, 30, tzinfo=UTC),
     )
     assert market_closed_message(status, settings.market_timezone) == (
-        "marché fermé (week-end) — réouverture lundi 02/11 à 09:30 (EST)"
+        "marché fermé (week-end) — réouverture lundi 02/11 à 15:30 (heure de Paris)"
     )
 
 
@@ -1068,6 +1068,34 @@ def test_shield_sword_cycle_fetches_the_configured_shield_symbol(
 
 def test_shield_sword_funds_the_shield_sleeve(tmp_path, bars_factory) -> None:
     """Le cycle investit réellement le Bouclier configuré, sans stop."""
+    # Mode statique (70/30) : finance 70 % sur le Bouclier.
+    settings_static = Settings(
+        _env_file=None,
+        symbols=["AAPL"],
+        state_dir=tmp_path / "state_static",
+        shield_symbol="SHV",
+        safe_haven_enabled=False,
+        shield_dynamic_allocation=False,
+    )
+    bars = bars_factory([100.0 + 0.2 * i for i in range(260)], start="2023-01-02")
+    broker_static = FakeBroker(prices={"AAPL": 100.0, "SHV": 100.0})
+    bot_static = TradingBot(
+        settings_static,
+        build_strategy("shield_sword", settings=settings_static),
+        broker_static,  # type: ignore[arg-type]
+        bars=FakeBars(bars),  # type: ignore[arg-type]
+        clock=lambda: NOW,
+    )
+    report_static = bot_static.run_once()
+    shield_orders_static = [
+        order for order in broker_static.orders if getattr(order, "symbol", "") == "SHV"
+    ]
+    assert shield_orders_static, "le Bouclier doit être acheté, pas seulement analysé"
+    assert max(order.qty for order in shield_orders_static) == pytest.approx(700.0, rel=0.01)
+    assert all(order.stop_price is None for order in shield_orders_static)
+    assert any(d.reason == "shield_allocation" for d in report_static.decisions)
+
+    # Mode dynamique par défaut en haussier fort (50/50) : finance 50 % sur le Bouclier.
     settings = Settings(
         _env_file=None,
         symbols=["AAPL"],
@@ -1075,7 +1103,6 @@ def test_shield_sword_funds_the_shield_sleeve(tmp_path, bars_factory) -> None:
         shield_symbol="SHV",
         safe_haven_enabled=False,
     )
-    bars = bars_factory([100.0 + 0.2 * i for i in range(260)], start="2023-01-02")
     broker = FakeBroker(prices={"AAPL": 100.0, "SHV": 100.0})
     bot = TradingBot(
         settings,
@@ -1091,7 +1118,7 @@ def test_shield_sword_funds_the_shield_sleeve(tmp_path, bars_factory) -> None:
         order for order in broker.orders if getattr(order, "symbol", "") == "SHV"
     ]
     assert shield_orders, "le Bouclier doit être acheté, pas seulement analysé"
-    assert max(order.qty for order in shield_orders) == pytest.approx(700.0, rel=0.01)
+    assert max(order.qty for order in shield_orders) == pytest.approx(500.0, rel=0.01)
     assert all(order.stop_price is None for order in shield_orders)
     assert any(d.reason == "shield_allocation" for d in report.decisions)
 

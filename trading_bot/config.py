@@ -163,6 +163,15 @@ class RiskConfig(BaseModel):
             "en urgence (news_panic_exit)."
         ),
     )
+    news_weak_exit_threshold: float = Field(
+        -0.45,
+        ge=-1.0,
+        le=0.0,
+        description=(
+            "Score de sentiment sous lequel une position offensive stagnante ou "
+            "perdante peut être clôturée (news_weak_exit)."
+        ),
+    )
     safe_haven_enabled: bool = Field(
         True,
         description="Active la poche de repli défensive automatique (Safe Haven / Cash Sweep).",
@@ -445,7 +454,7 @@ class Settings(BaseSettings):
         ),
     )
     openrouter_model: str = Field(
-        "google/gemini-3.8-flash",
+        "deepseek/deepseek-v4.1-flash-1017",
         description=("Modèle OpenRouter pour l'analyse de sentiment des actualités."),
     )
     news_lookback_hours: int = Field(
@@ -465,6 +474,51 @@ class Settings(BaseSettings):
         ge=1.0,
         le=60.0,
         description=("Délai maximal d'un appel OpenRouter en secondes (défaut 5s)."),
+    )
+
+    # --- Découverte dynamique de nouveaux titres via les actualités marché ---
+    dynamic_universe_enabled: bool = Field(
+        False,
+        description=(
+            "Active l'extension automatique de l'univers avec les titres qui "
+            "percent dans les actualités marché et le retrait des titres devenus inutiles."
+        ),
+    )
+    dynamic_universe_max_symbols: int = Field(
+        5,
+        ge=1,
+        le=20,
+        description="Nombre maximal de symboles dynamiques ajoutés à l'univers de base.",
+    )
+    dynamic_universe_min_score: float = Field(
+        0.55,
+        ge=0.0,
+        le=1.0,
+        description="Score de sentiment minimal pour promouvoir un nouveau titre.",
+    )
+    dynamic_universe_min_confidence: float = Field(
+        0.65,
+        ge=0.0,
+        le=1.0,
+        description="Confiance minimale du modèle pour promouvoir un nouveau titre.",
+    )
+    dynamic_universe_min_price: float = Field(
+        10.0,
+        ge=1.0,
+        le=500.0,
+        description="Prix minimal d'un titre découvert (filtre anti penny-stocks).",
+    )
+    dynamic_universe_ttl_days: int = Field(
+        14,
+        ge=1,
+        le=90,
+        description="Durée maximale de rétention d'un titre dynamique non détenu (en jours).",
+    )
+    dynamic_universe_scan_limit: int = Field(
+        50,
+        ge=10,
+        le=100,
+        description="Nombre maximal d'articles marché lus par passe de découverte.",
     )
 
     # --- Stratégie Bouclier + Épée (Shield + Sword / Core-Satellite CPPI) ---
@@ -510,6 +564,22 @@ class Settings(BaseSettings):
         le=0.50,
         description="Perte maximale par ligne de l'Épée (12 % = 0.12).",
     )
+    shield_dynamic_allocation: bool = Field(
+        True,
+        description=(
+            "Active le passage dynamique Bouclier/Épée selon le régime SPY "
+            "(50/50 en haussier fort, 70/30 en haussier prudent, 100 % Bouclier en baissier)."
+        ),
+    )
+    sword_strong_bull_allocation_pct: float = Field(
+        0.50,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Fraction allouée à l'Épée en régime haussier fort "
+            "(SPY > SMA200 et > SMA50 avec volatilité contenue)."
+        ),
+    )
     shield_symbol: str | None = Field(
         None,
         description=(
@@ -537,6 +607,7 @@ class Settings(BaseSettings):
     fractional_shares: bool | None = None
     news_veto_threshold: float | None = None
     news_panic_exit_threshold: float | None = None
+    news_weak_exit_threshold: float | None = None
     cash_buffer_pct: float | None = None
     max_safe_haven_total_pct: float | None = None
     regime_sma_period: int | None = None
@@ -668,6 +739,7 @@ class Settings(BaseSettings):
             "fractional_shares",
             "news_veto_threshold",
             "news_panic_exit_threshold",
+            "news_weak_exit_threshold",
             "safe_haven_enabled",
             "safe_haven_symbols",
             "cash_buffer_pct",

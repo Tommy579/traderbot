@@ -498,3 +498,57 @@ def test_shield_symbol_explanation_names_the_shield(bars_factory) -> None:
     assert signal.action is SignalType.HOLD
     assert "actif défensif" in signal.reason
     assert "rebalancement" not in signal.reason
+
+
+def test_shield_sword_midmonth_bear_break_triggers_sell(bars_factory) -> None:
+    """Une rupture franche de SPY (-3 % sous SMA200) en cours de mois émet SELL."""
+    bench_closes = [100.0 * (1.001**i) for i in range(230)] + [80.0] * 15
+    asset_closes = _rising_closes(245, 1.004)
+    bench = bars_factory(bench_closes, start="2023-01-02")
+    asset = bars_factory(asset_closes, start="2023-01-02")
+
+    strategy = ShieldSwordStrategy(benchmark=bench)
+    strategy.set_universe({"FAST": asset})
+    enriched = strategy.generate_signals(asset, symbol="FAST")
+
+    # Dès que SPY décroche nettement sous sa SMA200 en cours de mois, SELL est émis.
+    assert (enriched["signal"].iloc[230:] == SignalType.SELL).any()
+
+
+def test_shield_sword_dynamic_allocation_regimes(bars_factory) -> None:
+    """Vérifie les 3 paliers dynamiques : 50/50 (haussier fort), 70/30 (prudent), 100/0 (baissier)."""
+    # 1. Haussier fort et calme (SPY > SMA200 et > SMA50, faible vol)
+    strong_bench = bars_factory([100.0 * (1.001**i) for i in range(230)], start="2023-01-02")
+    strategy = ShieldSwordStrategy(benchmark=strong_bench)
+    sh, sw, regime = strategy.current_allocation()
+    assert regime == "strong_bull"
+    assert sh == pytest.approx(0.50)
+    assert sw == pytest.approx(0.50)
+
+    # 2. Haussier prudent (SPY > SMA200 mais repasse sous SMA50)
+    cautious_closes = [100.0 * (1.002**i) for i in range(220)] + [
+        100.0 * (1.002**219) * (0.992**j) for j in range(1, 15)
+    ]
+    cautious_bench = bars_factory(cautious_closes, start="2023-01-02")
+    strategy_cautious = ShieldSwordStrategy(benchmark=cautious_bench)
+    sh2, sw2, regime2 = strategy_cautious.current_allocation()
+    assert regime2 == "cautious_bull"
+    assert sh2 == pytest.approx(0.70)
+    assert sw2 == pytest.approx(0.30)
+
+    # 3. Baissier (SPY <= SMA200) -> Bouclier quasi intégral (99,5 %)
+    bear_bench = bars_factory(list(np.linspace(130.0, 95.0, 230)), start="2023-01-02")
+    strategy_bear = ShieldSwordStrategy(benchmark=bear_bench)
+    sh3, sw3, regime3 = strategy_bear.current_allocation()
+    assert regime3 == "bear"
+    assert sh3 >= 0.99
+    assert sw3 == pytest.approx(0.0)
+
+    # 4. Mode statique (dynamic_allocation=False) : conserve 70/30 même en haussier fort
+    static_strategy = ShieldSwordStrategy(
+        ShieldSwordParams(dynamic_allocation=False), benchmark=strong_bench
+    )
+    sh4, sw4, regime4 = static_strategy.current_allocation()
+    assert regime4 == "cautious_bull"
+    assert sh4 == pytest.approx(0.70)
+    assert sw4 == pytest.approx(0.30)

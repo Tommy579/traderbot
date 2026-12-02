@@ -38,6 +38,7 @@ from trading_bot.data.news_sentiment import NewsAssessment, NewsSentimentAnalyze
 from trading_bot.execution.alpaca_client import (
     AlpacaPaperClient,
     BrokerError,
+    MarketClosure,
     MarketStatus,
     OrderReceipt,
     OrderRejectedError,
@@ -96,28 +97,35 @@ _JOURS_FR: Final[tuple[str, ...]] = (
 )
 
 
-def market_closed_message(status: MarketStatus, market_timezone: str) -> str:
+_DISPLAY_TIMEZONE = "Europe/Paris"
+
+
+def market_closed_message(
+    status: MarketStatus,
+    market_timezone: str = _DISPLAY_TIMEZONE,
+) -> str:
     """Explique en clair pourquoi un cycle a été ignoré.
 
     Le motif et le prochain instant d'ouverture viennent d'Alpaca : le message
     ne suppose donc jamais qu'une fermeture est due aux seuls horaires (un
     week-end ou un jour férié donnent respectivement « week-end » et
-    « jour férié »).
+    « jour férié »). L'heure de réouverture est affichée en heure française
+    (``Europe/Paris``).
 
     Args:
         status: État de marché renvoyé par le courtier.
-        market_timezone: Fuseau de la place de cotation, pour l'heure annoncée.
+        market_timezone: Conservé pour compatibilité d'appel (non utilisé pour l'affichage).
 
     Returns:
         Une phrase en français, sans préfixe « cycle ignoré ».
     """
+    del market_timezone
     cause = status.closure.value if status.closure is not None else "séance non ouverte"
     message = f"marché fermé ({cause})"
     if status.next_open is not None:
-        local = status.next_open.astimezone(ZoneInfo(market_timezone))
-        suffix = local.tzname() or market_timezone
+        local = status.next_open.astimezone(ZoneInfo(_DISPLAY_TIMEZONE))
         message += (
-            f" — réouverture {_JOURS_FR[local.weekday()]} {local:%d/%m à %H:%M} ({suffix})"
+            f" — réouverture {_JOURS_FR[local.weekday()]} {local:%d/%m à %H:%M} (heure de Paris)"
         )
     return message
 
@@ -219,6 +227,14 @@ def build_strategy(
                 ),
                 sword_max_loss_pct=(
                     settings.sword_max_loss_pct if settings is not None else 0.12
+                ),
+                dynamic_allocation=(
+                    settings.shield_dynamic_allocation if settings is not None else True
+                ),
+                strong_bull_sword_pct=(
+                    settings.sword_strong_bull_allocation_pct
+                    if settings is not None
+                    else 0.50
                 ),
                 shield_symbol=shield_symbol,
                 shield_symbols=shield_symbols,
@@ -505,6 +521,8 @@ class CycleReport:
     orders: list[OrderReceipt] = field(default_factory=list)
     halts: list[HaltEvent] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    dynamic_added: list[str] = field(default_factory=list)
+    dynamic_removed: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         """Représentation JSON-compatible du rapport."""
@@ -555,6 +573,8 @@ class CycleReport:
                 for halt in self.halts
             ],
             "errors": list(self.errors),
+            "dynamic_added": list(self.dynamic_added),
+            "dynamic_removed": list(self.dynamic_removed),
         }
 
 
@@ -713,7 +733,21 @@ class TradingBot:
             status = self._broker.market_status()
         except BrokerError as exc:
             report.errors.append(str(exc))
-            status = MarketStatus(is_open=False)
+            market_tz = ZoneInfo(self._settings.market_timezone)
+            local_now = now.astimezone(market_tz)
+            is_weekday = local_now.weekday() < 5
+            hour_float = local_now.hour + local_now.minute / 60.0
+            is_trading_hours = 9.5 <= hour_float <= 16.0
+            fallback_open = is_weekday and is_trading_hours
+            status = MarketStatus(
+                is_open=fallback_open,
+                closure=None if fallback_open else (MarketClosure.OUTSIDE_HOURS if is_weekday else MarketClosure.WEEKEND)
+            )
+            self._logger.warning(
+                "échec de lecture de l'horloge de marché (%s), fallback calendrier (is_open=%s)",
+                exc,
+                fallback_open,
+            )
         if not status.is_open:
             report.skipped = True
             report.skip_reason = market_closed_message(
@@ -786,8 +820,8 @@ class TradingBot:
             if decision is None:
                 decision = self._risk.evaluate_stop_exit(position, price=price, now=now)
 
-            # 3. Take-profit partiel (+20% PnL)
-            if decision is None:
+            # 3. Take-profit partiel (+20% PnL), désactivé sur Bouclier+Épée
+            if decision is None and self._shield_sword_params() is None:
                 decision = self._risk.evaluate_partial_take_profit(
                     position, price=price, now=now
                 )
@@ -860,7 +894,21 @@ class TradingBot:
             status = self._broker.market_status()
         except BrokerError as exc:
             report.errors.append(str(exc))
-            status = MarketStatus(is_open=False)
+            market_tz = ZoneInfo(self._settings.market_timezone)
+            local_now = now.astimezone(market_tz)
+            is_weekday = local_now.weekday() < 5
+            hour_float = local_now.hour + local_now.minute / 60.0
+            is_trading_hours = 9.5 <= hour_float <= 16.0
+            fallback_open = is_weekday and is_trading_hours
+            status = MarketStatus(
+                is_open=fallback_open,
+                closure=None if fallback_open else (MarketClosure.OUTSIDE_HOURS if is_weekday else MarketClosure.WEEKEND)
+            )
+            self._logger.warning(
+                "échec de lecture de l'horloge de marché (%s), fallback calendrier (is_open=%s)",
+                exc,
+                fallback_open,
+            )
         if not status.is_open:
             report.skipped = True
             report.skip_reason = market_closed_message(
@@ -923,8 +971,16 @@ class TradingBot:
         # l'acheter. Sans cette ligne, SHIELD_SYMBOL resterait une intention.
         sword = self._shield_sword_params()
         shield_sleeve = {sword.shield_symbol} if sword is not None else set()
+        dynamic_symbols = self._refresh_dynamic_universe(
+            account,
+            safe_havens=safe_havens,
+            shield_sleeve=shield_sleeve,
+            now=now,
+            report=report,
+        )
+        tradable_symbols = sorted(set(self._settings.symbols) | dynamic_symbols)
         universe = sorted(
-            set(self._settings.symbols)
+            set(tradable_symbols)
             | safe_havens
             | shield_sleeve
             | set(account.positions)
@@ -984,8 +1040,25 @@ class TradingBot:
                         now=now,
                         reason="strategy_exit",
                     )
-            # Take-profit partiel (+20% PnL)
-            if decision is None:
+            # Sortie sur titre devenu inutile (news défavorables ou percée dynamique invalidée)
+            if decision is None and self._settings.dynamic_universe_enabled:
+                mom_score = (
+                    self._entry_score(bars_by_symbol.get(symbol))
+                    if symbol in bars_by_symbol
+                    else None
+                )
+                decision = self._risk.evaluate_news_weak_exit(
+                    position,
+                    news=assessments.get(symbol),
+                    price=price,
+                    now=now,
+                    momentum_score=mom_score,
+                    is_dynamic=(symbol in dynamic_symbols),
+                )
+                if decision is not None:
+                    self._logger.info("sortie titre affaibli %s: %s", symbol, decision.reason)
+            # Take-profit partiel (+20% PnL), désactivé sur Bouclier+Épée
+            if decision is None and sword is None:
                 decision = self._risk.evaluate_partial_take_profit(
                     position, price=price, now=now
                 )
@@ -1035,7 +1108,14 @@ class TradingBot:
             if atr is None or not math.isfinite(atr) or atr <= 0:
                 report.errors.append(f"{symbol}: ATR indisponible pour le trailing")
                 continue
-            update = self._risk.update_trailing_stop(position, price=price, atr=atr)
+            update = self._risk.update_trailing_stop(
+                position,
+                price=price,
+                atr=atr,
+                trailing_atr_multiple=(
+                    sword.sword_stop_atr_multiplier if sword is not None else None
+                ),
+            )
             if update is not None and self._risk.apply_trailing_stop(account, update):
                 self._logger.info(
                     "trailing %s: stop %.2f -> %.2f (R=%.2f)",
@@ -1047,7 +1127,7 @@ class TradingBot:
                 self._sync_broker_stop(position, price=price, now=now, report=report)
 
         candidates: dict[str, float] = {}
-        for symbol in self._settings.symbols:
+        for symbol in tradable_symbols:
             if symbol in account.positions or symbol in exited_symbols:
                 continue
             entry_signal = signals.get(symbol)
@@ -1058,6 +1138,19 @@ class TradingBot:
                 report.errors.append(f"{symbol}: ATR indisponible, entrée refusée")
                 continue
             candidates[symbol] = self._entry_score(bars_by_symbol.get(symbol))
+
+        # Allocation dynamique Bouclier / Épée selon le régime courant du benchmark.
+        dyn_shield_pct = sword.shield_allocation_pct if sword is not None else 0.0
+        dyn_sword_pct = sword.sword_allocation_pct if sword is not None else 0.0
+        dyn_regime = "cautious_bull"
+        if sword is not None and isinstance(self._strategy, ShieldSwordStrategy):
+            dyn_shield_pct, dyn_sword_pct, dyn_regime = self._strategy.current_allocation()
+            self._logger.info(
+                "allocation dynamique Bouclier+Épée (%s) : %.0f%% Bouclier / %.0f%% Épée",
+                dyn_regime,
+                dyn_shield_pct * 100,
+                dyn_sword_pct * 100,
+            )
 
         # Le budget de liquidités va d'abord aux actifs les plus vigoureux.
         for symbol in self._risk.rank_candidates(candidates):
@@ -1072,7 +1165,7 @@ class TradingBot:
                 if not (news_item and self._risk.news_vetoes_entry(news_item)):
                     if sword is not None:
                         target_notional = account.equity * (
-                            sword.sword_allocation_pct / max(1, sword.sword_top_n)
+                            dyn_sword_pct / max(1, sword.sword_top_n)
                         )
                     else:
                         stop_distance = atr * self._risk.config.atr_stop_multiple
@@ -1089,7 +1182,9 @@ class TradingBot:
                         )
                         target_notional = min(qty_by_risk * price, notional_cap)
                     needed = self._risk.compute_unwind_needed(
-                        account, target_notional=target_notional
+                        account,
+                        target_notional=target_notional,
+                        shield_mode=sword is not None,
                     )
                     if needed > 0.0:
                         extra = (sword.shield_symbol,) if sword is not None else ()
@@ -1112,9 +1207,9 @@ class TradingBot:
             max_loss: float | None = None
             if sword is not None:
                 if is_shield_asset:
-                    target_weight = sword.shield_allocation_pct
+                    target_weight = dyn_shield_pct
                 else:
-                    target_weight = sword.sword_allocation_pct / max(1, sword.sword_top_n)
+                    target_weight = dyn_sword_pct / max(1, sword.sword_top_n)
                     atr_multiple = sword.sword_stop_atr_multiplier
                     max_loss = sword.sword_max_loss_pct
             decision = self._risk.evaluate_entry(
@@ -1129,6 +1224,7 @@ class TradingBot:
                 atr_stop_multiple=atr_multiple,
                 max_loss_pct=max_loss,
                 is_shield=is_shield_asset,
+                shield_mode=sword is not None,
             )
             report.decisions.append(decision)
             self._audit_decision(decision)
@@ -1143,16 +1239,14 @@ class TradingBot:
             self._execute_decision(decision, now, account, report)
 
         # Le Bouclier se finance après les entrées offensives : il récupère le
-        # cash que la sélection n'a pas engagé, jusqu'à son poids cible (ou
-        # jusqu'à 1 - cash_buffer en marché baissier).
-        if sword is not None and sword.shield_allocation_pct > 0.0:
+        # cash que la sélection n'a pas engagé, jusqu'à son poids cible dynamique
+        # (50 % en haussier fort, 70 % en prudent, 99,5 % en baissier).
+        if sword is not None and dyn_shield_pct > 0.0:
             shield_price = marks.get(sword.shield_symbol)
             if shield_price is not None:
-                full_defensive = self._risk.bear_market
+                full_defensive = self._risk.bear_market or dyn_regime == "bear"
                 target_shield_weight = (
-                    max(sword.shield_allocation_pct, 1.0 - self._risk.config.cash_buffer_pct)
-                    if full_defensive
-                    else sword.shield_allocation_pct
+                    max(dyn_shield_pct, 0.995) if full_defensive else dyn_shield_pct
                 )
                 shield_decision = self._risk.evaluate_shield_allocation(
                     account,
@@ -1161,6 +1255,7 @@ class TradingBot:
                     target_weight=target_shield_weight,
                     now=now,
                     allow_full_defensive=full_defensive,
+                    shield_mode=True,
                 )
                 if shield_decision is not None:
                     report.decisions.append(shield_decision)
@@ -1233,6 +1328,70 @@ class TradingBot:
             report.errors.append(f"filtre d'actualités ignoré: {exc}")
             self._logger.warning("filtre d'actualités ignoré: %s", exc)
             return {}
+
+    def _refresh_dynamic_universe(
+        self,
+        account: AccountState,
+        *,
+        safe_havens: set[str],
+        shield_sleeve: set[str],
+        now: datetime,
+        report: CycleReport,
+    ) -> set[str]:
+        """Met à jour l'univers dynamique (découverte par news + retrait des titres inutiles)."""
+        if not self._settings.dynamic_universe_enabled or self._news is None:
+            return set()
+        try:
+            excluded = (
+                set(self._settings.symbols)
+                | safe_havens
+                | shield_sleeve
+                | {self._settings.benchmark_symbol}
+            )
+            discovered = self._news.discover_candidates(
+                exclude=excluded,
+                now=now,
+                limit=self._settings.dynamic_universe_scan_limit,
+                max_candidates=self._settings.dynamic_universe_max_symbols,
+                min_score=self._settings.dynamic_universe_min_score,
+                min_confidence=self._settings.dynamic_universe_min_confidence,
+            )
+            min_price = self._settings.dynamic_universe_min_price
+            candidate_prices: dict[str, float] = {}
+            if discovered:
+                try:
+                    candidate_prices = self._broker.get_latest_prices(sorted(discovered))
+                except BrokerError as exc:
+                    self._logger.warning(
+                        "vérification de prix découverte impossible: %s", exc
+                    )
+
+            def _price_ok(sym: str) -> bool:
+                px = candidate_prices.get(sym)
+                return px is not None and math.isfinite(px) and px >= min_price
+
+            active, added, removed = self._news.update_dynamic_universe(
+                base_symbols=self._settings.symbols,
+                open_positions=account.positions.keys(),
+                assessments=discovered,
+                discovered=discovered,
+                max_symbols=self._settings.dynamic_universe_max_symbols,
+                ttl_days=self._settings.dynamic_universe_ttl_days,
+                weak_threshold=self._risk.config.news_weak_exit_threshold,
+                price_validator=_price_ok if discovered else None,
+                now=now,
+            )
+            if added:
+                report.dynamic_added.extend(added)
+                self._logger.info("univers dynamique: ajouts %s", ", ".join(added))
+            if removed:
+                report.dynamic_removed.extend(removed)
+                self._logger.info("univers dynamique: retraits %s", ", ".join(removed))
+            return set(active)
+        except Exception as exc:  # noqa: BLE001 - jamais bloquant
+            report.errors.append(f"univers dynamique ignoré: {exc}")
+            self._logger.warning("univers dynamique ignoré: %s", exc)
+            return set()
 
     def _build_account(
         self,

@@ -27,6 +27,7 @@ import json
 import logging
 import math
 import os
+import re
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -51,6 +52,10 @@ OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 ALPACA_NEWS_URL = "https://data.alpaca.markets/v1beta1/news"
 PROCESSED_IDS_FILE = "processed_news_ids.json"
 ASSESSMENTS_FILE = "news_sentiment.json"
+DYNAMIC_UNIVERSE_FILE = "dynamic_universe.json"
+
+#: Tickers actions US standards éligibles à la découverte automatique.
+_DISCOVERY_TICKER_RE = re.compile(r"^[A-Z]{1,5}$")
 
 #: Nombre d'identifiants d'articles conservés dans le registre. Au-delà, les
 #: plus anciens sont oubliés : le pire effet est de renvoyer un vieil article
@@ -293,6 +298,11 @@ class NewsSentimentAnalyzer:
         """Chemin des derniers verdicts par symbole."""
         return self.state_dir / ASSESSMENTS_FILE
 
+    @property
+    def dynamic_universe_path(self) -> Path:
+        """Chemin de l'univers dynamique découvert par actualités."""
+        return self.state_dir / DYNAMIC_UNIVERSE_FILE
+
     @staticmethod
     def _read_json(path: Path) -> dict[str, Any]:
         """Lit un fichier JSON, ou retourne un dictionnaire vide.
@@ -363,6 +373,31 @@ class NewsSentimentAnalyzer:
             self._news_client = NewsClient(self._api_key, self._secret_key)
         return self._news_client
 
+    @staticmethod
+    def _parse_news_response(response: Any) -> list[NewsArticle]:
+        """Normalise une réponse Alpaca News en liste de :class:`NewsArticle`."""
+        raw = _field(response, "data", response)
+        items: Iterable[Any] = _field(raw, "news", []) or []
+        articles: list[NewsArticle] = []
+        for item in items:
+            article_id = _field(item, "id")
+            if article_id is None:
+                continue
+            created = _field(item, "created_at")
+            if not isinstance(created, datetime):
+                created = None
+            symbols = _field(item, "symbols", []) or []
+            articles.append(
+                NewsArticle(
+                    article_id=str(article_id),
+                    headline=str(_field(item, "headline", "")),
+                    summary=str(_field(item, "summary", "")),
+                    created_at=created,
+                    symbols=tuple(str(s).strip().upper() for s in symbols if str(s).strip()),
+                )
+            )
+        return articles
+
     def fetch_articles(
         self, symbol: str, *, now: datetime | None = None
     ) -> list[NewsArticle]:
@@ -390,27 +425,29 @@ class NewsSentimentAnalyzer:
             LOGGER.warning("actualités indisponibles pour %s: %s", symbol, exc)
             return []
 
-        raw = _field(response, "data", response)
-        items: Iterable[Any] = _field(raw, "news", []) or []
-        articles: list[NewsArticle] = []
-        for item in items:
-            article_id = _field(item, "id")
-            if article_id is None:
-                continue
-            created = _field(item, "created_at")
-            if not isinstance(created, datetime):
-                created = None
-            symbols = _field(item, "symbols", []) or []
-            articles.append(
-                NewsArticle(
-                    article_id=str(article_id),
-                    headline=str(_field(item, "headline", "")),
-                    summary=str(_field(item, "summary", "")),
-                    created_at=created,
-                    symbols=tuple(str(s) for s in symbols),
+        return self._parse_news_response(response)
+
+    def fetch_market_news(
+        self, *, now: datetime | None = None, limit: int = 50
+    ) -> list[NewsArticle]:
+        """Récupère le fil d'actualités marché global (tous symboles confondus)."""
+        from alpaca.data.requests import NewsRequest
+
+        moment = now or get_online_now()
+        try:
+            response = self._client().get_news(
+                NewsRequest(
+                    start=moment - timedelta(hours=self.lookback_hours),
+                    end=moment,
+                    limit=limit,
+                    sort="desc",
                 )
             )
-        return articles
+        except Exception as exc:  # noqa: BLE001 - fail-safe
+            LOGGER.warning("fil d'actualités marché indisponible: %s", exc)
+            return []
+
+        return self._parse_news_response(response)
 
     # ------------------------------------------------------------------
     # Appel au modèle
@@ -471,6 +508,7 @@ class NewsSentimentAnalyzer:
             ],
             "response_format": {"type": "json_object"},
             "temperature": 0.0,
+            "max_tokens": 512,
         }
         headers = {
             "Authorization": f"Bearer {self._openrouter_key}",
@@ -697,3 +735,204 @@ class NewsSentimentAnalyzer:
                 },
             },
         )
+
+    # ------------------------------------------------------------------
+    # Découverte de nouveaux titres et univers dynamique
+    # ------------------------------------------------------------------
+    def load_dynamic_universe(self) -> dict[str, dict[str, Any]]:
+        """Charge les symboles découverts dynamiquement depuis ``dynamic_universe.json``."""
+        raw = self._read_json(self.dynamic_universe_path).get("symbols", {})
+        if not isinstance(raw, Mapping):
+            return {}
+        entries: dict[str, dict[str, Any]] = {}
+        for symbol, info in raw.items():
+            sym = str(symbol).strip().upper()
+            if _DISCOVERY_TICKER_RE.match(sym) and isinstance(info, Mapping):
+                entries[sym] = dict(info)
+        return entries
+
+    def save_dynamic_universe(
+        self,
+        entries: Mapping[str, Mapping[str, Any]],
+        now: datetime,
+    ) -> None:
+        """Persiste l'univers dynamique de façon atomique."""
+        self._write_json(
+            self.dynamic_universe_path,
+            {
+                "updated_at": now.isoformat(),
+                "symbols": {sym: dict(info) for sym, info in sorted(entries.items())},
+            },
+        )
+
+    def discover_candidates(
+        self,
+        *,
+        exclude: Iterable[str] = (),
+        now: datetime | None = None,
+        limit: int = 50,
+        max_candidates: int = 5,
+        min_score: float = 0.55,
+        min_confidence: float = 0.65,
+    ) -> dict[str, NewsAssessment]:
+        """Détecte sur le fil marché des actions hors univers à fort catalyseur haussier.
+
+        Borne les appels LLM aux titres les plus mentionnés (au plus
+        ``2 * max_candidates`` évaluations) et réutilise le registre
+        ``processed_news_ids.json`` pour ne jamais repayer un article déjà noté.
+        """
+        moment = now or get_online_now()
+        excluded = {str(s).strip().upper() for s in exclude}
+        articles = self.fetch_market_news(now=moment, limit=limit)
+        if not articles:
+            return {}
+
+        by_symbol: dict[str, list[NewsArticle]] = {}
+        for article in articles:
+            for raw_sym in article.symbols:
+                sym = raw_sym.strip().upper()
+                if sym in excluded or not _DISCOVERY_TICKER_RE.match(sym):
+                    continue
+                by_symbol.setdefault(sym, []).append(article)
+
+        if not by_symbol:
+            return {}
+
+        # Priorise les titres les plus couverts dans le fil récent.
+        ranked_symbols = sorted(
+            by_symbol,
+            key=lambda s: (-len(by_symbol[s]), s),
+        )[: max(1, max_candidates * 2)]
+
+        known = self._load_registry()
+        known_set = set(known)
+        previous = self._load_assessments()
+        evaluated: dict[str, NewsAssessment] = {}
+        fresh_ids: list[str] = []
+
+        for sym in ranked_symbols:
+            sym_articles = by_symbol[sym][: self.max_articles]
+            unseen = [a for a in sym_articles if a.article_id not in known_set]
+            if not unseen:
+                reusable = self._reusable(previous.get(sym), moment)
+                if reusable is not None:
+                    evaluated[sym] = reusable
+                continue
+            assessment, analysed = self._ask_model(sym, unseen, now=moment)
+            evaluated[sym] = assessment
+            if analysed:
+                fresh_ids.extend(a.article_id for a in unseen)
+
+        if evaluated:
+            self._save_state({**previous, **evaluated}, known + fresh_ids, moment)
+
+        promoted = [
+            (sym, note)
+            for sym, note in evaluated.items()
+            if not note.is_critical_threat
+            and note.sentiment_score >= min_score
+            and note.confidence >= min_confidence
+        ]
+        promoted.sort(key=lambda item: (-item[1].sentiment_score, -item[1].confidence, item[0]))
+        return dict(promoted[:max_candidates])
+
+    def update_dynamic_universe(
+        self,
+        *,
+        base_symbols: Iterable[str],
+        open_positions: Iterable[str] = (),
+        assessments: Mapping[str, NewsAssessment] | None = None,
+        discovered: Mapping[str, NewsAssessment] | None = None,
+        max_symbols: int = 5,
+        ttl_days: int = 14,
+        weak_threshold: float = -0.45,
+        price_validator: Callable[[str], bool] | None = None,
+        now: datetime | None = None,
+    ) -> tuple[list[str], list[str], list[str]]:
+        """Met à jour ``dynamic_universe.json`` : ajoute les percées, retire les inutiles.
+
+        Returns:
+            ``(symboles_dynamiques_actifs, ajouts, retraits)``.
+        """
+        moment = now or get_online_now()
+        base_set = {str(s).strip().upper() for s in base_symbols}
+        held_set = {str(s).strip().upper() for s in open_positions}
+        notes = {**self._load_assessments(), **(assessments or {})}
+
+        entries = self.load_dynamic_universe()
+        removed: list[str] = []
+        added: list[str] = []
+
+        # 1. Retrait des titres dynamiques devenus inutiles (si non détenus)
+        for sym in list(entries):
+            if sym in base_set:
+                entries.pop(sym, None)
+                removed.append(sym)
+                continue
+            if sym in held_set:
+                continue
+            info = entries[sym]
+            expired = False
+            added_raw = info.get("added_at")
+            if isinstance(added_raw, str):
+                try:
+                    added_dt = datetime.fromisoformat(added_raw)
+                    if added_dt.tzinfo is None:
+                        added_dt = added_dt.replace(tzinfo=UTC)
+                    expired = (moment - added_dt) > timedelta(days=ttl_days)
+                except ValueError:
+                    expired = True
+            note = notes.get(sym)
+            weak_news = note is not None and (
+                note.is_critical_threat
+                or (note.sentiment_score <= weak_threshold and note.confidence >= 0.60)
+            )
+            if expired or weak_news:
+                entries.pop(sym, None)
+                removed.append(sym)
+
+        # 2. Promotion des nouvelles percées (dans la limite max_symbols)
+        if discovered:
+            ordered = sorted(
+                discovered.items(),
+                key=lambda item: (-item[1].sentiment_score, -item[1].confidence, item[0]),
+            )
+            for sym, note in ordered:
+                if sym in base_set:
+                    continue
+                if sym in entries:
+                    entries[sym]["last_score"] = round(note.sentiment_score, 3)
+                    entries[sym]["rationale"] = note.rationale
+                    entries[sym]["updated_at"] = moment.isoformat()
+                    continue
+                if len(entries) >= max_symbols:
+                    # Remplace éventuellement le titre dynamique le plus faible non détenu
+                    replaceable = [
+                        (float(info.get("last_score", 0.0)), s)
+                        for s, info in entries.items()
+                        if s not in held_set
+                    ]
+                    if not replaceable:
+                        break
+                    replaceable.sort(key=lambda item: (item[0], item[1]))
+                    weakest_score, weakest_sym = replaceable[0]
+                    if note.sentiment_score <= weakest_score + 0.10:
+                        continue
+                    entries.pop(weakest_sym, None)
+                    removed.append(weakest_sym)
+                if price_validator is not None and not price_validator(sym):
+                    LOGGER.info(
+                        "découverte %s ignorée : prix ou liquidité insuffisante", sym
+                    )
+                    continue
+                entries[sym] = {
+                    "added_at": moment.isoformat(),
+                    "updated_at": moment.isoformat(),
+                    "last_score": round(note.sentiment_score, 3),
+                    "confidence": round(note.confidence, 3),
+                    "rationale": note.rationale,
+                }
+                added.append(sym)
+
+        self.save_dynamic_universe(entries, moment)
+        return sorted(entries), sorted(added), sorted(removed)

@@ -22,6 +22,7 @@ interroge leur résultat.
 from __future__ import annotations
 
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -46,6 +47,7 @@ from trading_bot.bot import (
     _symbol_message,
     ancillary_defensive_symbols,
     build_strategy,
+    market_closed_message,
 )
 from trading_bot.clock import clock_offset_seconds, get_online_now
 from trading_bot.config import (
@@ -79,6 +81,7 @@ _MAX_BODY_BYTES = 1_000_000
 #: secondes, donc sans cache on forkerait un processus par seconde.
 _AUTOMATION_CACHE_TTL_SECONDS = 15.0
 _BROKER_STATUS_TTL_SECONDS = 5.0
+_MARKET_STATUS_TTL_SECONDS = 30.0
 _automation_cache: tuple[float, dict[str, Any]] | None = None
 _automation_lock = threading.Lock()
 _CHART_POINTS = 240
@@ -156,6 +159,7 @@ class WebContext:
     env_mtime: int | None = None
     _broker_cache: tuple[int | None, AlpacaPaperClient] | None = None
     _status_cache: tuple[float, dict[str, Any]] | None = None
+    _market_status_cache: tuple[float, dict[str, Any]] | None = field(default=None, init=False)
 
 
 def _get_broker(context: WebContext, settings: Settings) -> AlpacaPaperClient:
@@ -204,6 +208,55 @@ def _friendly(exc: Exception) -> str:
     return f"Erreur inattendue : {text}"
 
 
+def _load_dynamic_entries(settings: Settings) -> dict[str, dict[str, Any]]:
+    """Lit les symboles découverts dynamiquement depuis ``dynamic_universe.json``."""
+    path = settings.state_dir / "dynamic_universe.json"
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, OSError, json.JSONDecodeError):
+        return {}
+    symbols = raw.get("symbols", {}) if isinstance(raw, dict) else {}
+    if not isinstance(symbols, dict):
+        return {}
+    return {str(k).strip().upper(): dict(v) for k, v in symbols.items() if isinstance(v, dict)}
+
+
+def _dynamic_universe_view(settings: Settings) -> dict[str, Any]:
+    """Vue formatée de l'univers dynamique pour l'interface web."""
+    entries_map = _load_dynamic_entries(settings)
+    now = get_online_now()
+    ttl_days = settings.dynamic_universe_ttl_days
+    items: list[dict[str, Any]] = []
+    for sym, info in sorted(entries_map.items()):
+        added_raw = info.get("added_at")
+        remaining_days: int | None = None
+        if isinstance(added_raw, str):
+            try:
+                added_dt = datetime.fromisoformat(added_raw)
+                if added_dt.tzinfo is None:
+                    added_dt = added_dt.replace(tzinfo=UTC)
+                elapsed = (now - added_dt).total_seconds() / 86400.0
+                remaining_days = max(0, math.ceil(ttl_days - elapsed))
+            except ValueError:
+                remaining_days = None
+        items.append(
+            {
+                "symbol": sym,
+                "score": info.get("last_score", 0.0),
+                "confidence": info.get("confidence", 0.0),
+                "rationale": info.get("rationale", ""),
+                "added_at": added_raw,
+                "remaining_days": remaining_days,
+            }
+        )
+    return {
+        "enabled": settings.dynamic_universe_enabled,
+        "max_symbols": settings.dynamic_universe_max_symbols,
+        "ttl_days": ttl_days,
+        "entries": items,
+    }
+
+
 def _positions_view(
     broker: AlpacaPaperClient,
     settings: Settings,
@@ -214,9 +267,21 @@ def _positions_view(
     except BrokerError:
         return []
     stops = StateStore(settings.state_dir / "state.json").load().stops
+    dynamic_entries = _load_dynamic_entries(settings)
+    cached_news = _load_cached_news_assessments(settings)
+    weak_thresh = settings.risk.news_weak_exit_threshold
     rows: list[dict[str, Any]] = []
     for symbol, position in sorted(positions.items()):
         stored = stops.get(symbol, {})
+        is_shield = symbol == settings.risk.shield_symbol
+        dyn_info = dynamic_entries.get(symbol)
+        note = cached_news.get(symbol)
+        news_weak = bool(
+            note is not None
+            and not is_shield
+            and weak_thresh < 0.0
+            and note.sentiment_score <= weak_thresh
+        )
         rows.append(
             {
                 "symbol": symbol,
@@ -228,7 +293,13 @@ def _positions_view(
                 "pnl_pct": position.unrealized_pnl_pct,
                 "stop_price": stored.get("stop_price"),
                 "partial_tp_taken": stored.get("partial_tp_taken", False),
-                "is_shield": symbol == settings.risk.shield_symbol,
+                "is_shield": is_shield,
+                "is_dynamic": dyn_info is not None,
+                "dynamic_rationale": dyn_info.get("rationale", "") if dyn_info else "",
+                "dynamic_score": dyn_info.get("last_score") if dyn_info else None,
+                "news_score": round(note.sentiment_score, 2) if note else None,
+                "news_rationale": note.rationale if note else "",
+                "news_weak": news_weak,
             }
         )
     return rows
@@ -1121,6 +1192,46 @@ def _refresh_settings(context: WebContext) -> Settings:
         return context.settings
 
 
+
+def _get_cached_market_status(
+    context: WebContext,
+    broker: AlpacaPaperClient,
+    settings: Settings,
+) -> dict[str, Any]:
+    """Récupère l'état du marché (ouvert/fermé + motif) avec cache court (30s)."""
+    now = time.monotonic()
+    with context.config_lock:
+        cached = context._market_status_cache
+        if cached is not None and now - cached[0] < _MARKET_STATUS_TTL_SECONDS:
+            return dict(cached[1])
+
+    try:
+        status = broker.market_status()
+        msg_fr = (
+            market_closed_message(status, settings.market_timezone)
+            if not status.is_open
+            else "marché ouvert"
+        )
+        next_open_str = status.next_open.isoformat() if status.next_open else None
+        res = {
+            "is_open": status.is_open,
+            "closure": status.closure.value if status.closure else None,
+            "message": msg_fr,
+            "next_open": next_open_str,
+        }
+    except Exception as exc:  # noqa: BLE001 - message dégradé sur BrokerError/autre
+        res = {
+            "is_open": False,
+            "closure": "indisponible",
+            "message": f"marché fermé (statut indisponible : {_friendly(exc)})",
+            "next_open": None,
+        }
+
+    with context.config_lock:
+        context._market_status_cache = (now, dict(res))
+    return res
+
+
 def _status_payload(context: WebContext) -> dict[str, Any]:
     """Toutes les informations du tableau de bord, en un appel."""
     settings = _refresh_settings(context)
@@ -1179,7 +1290,9 @@ def _status_payload(context: WebContext) -> dict[str, Any]:
                 "cash": account.cash,
                 "buying_power": account.buying_power,
             }
-            fresh_snap["market_open"] = broker.is_market_open()
+            m_status = _get_cached_market_status(context, broker, settings)
+            fresh_snap["market_status"] = m_status
+            fresh_snap["market_open"] = m_status["is_open"]
             fresh_snap["positions"] = _positions_view(broker, settings)
         except Exception as exc:  # noqa: BLE001 - le tableau de bord reste affichable
             fresh_snap["error"] = _friendly(exc)
@@ -1203,7 +1316,102 @@ def _status_payload(context: WebContext) -> dict[str, Any]:
     # l'activité du robot sans imposer un second appel à /api/history.
     latest = _history_entries(context, limit=1)
     payload["last_cycle"] = latest[0] if latest else None
+    payload["dynamic_universe"] = _dynamic_universe_view(settings)
     return payload
+
+
+def _scan_dynamic_universe(context: WebContext) -> dict[str, Any]:
+    """Lance un scan du fil d'actualités marché et met à jour l'univers dynamique."""
+    settings = _refresh_settings(context)
+    analyzer = _build_news_analyzer(settings)
+    if analyzer is None:
+        raise ValueError("Le filtre d'actualités est désactivé ou les clés Alpaca manquent.")
+    now = get_online_now()
+    excluded = (
+        set(settings.symbols)
+        | set(settings.safe_haven_symbols)
+        | {settings.benchmark_symbol, settings.risk.shield_symbol}
+    )
+    discovered = analyzer.discover_candidates(
+        exclude=excluded,
+        now=now,
+        limit=settings.dynamic_universe_scan_limit,
+        max_candidates=settings.dynamic_universe_max_symbols,
+        min_score=settings.dynamic_universe_min_score,
+        min_confidence=settings.dynamic_universe_min_confidence,
+    )
+    open_positions: set[str] = set()
+    candidate_prices: dict[str, float] = {}
+    try:
+        broker = _get_broker(context, settings)
+        open_positions = set(broker.get_positions().keys())
+        if discovered:
+            candidate_prices = broker.get_latest_prices(sorted(discovered))
+    except Exception:  # noqa: BLE001
+        pass
+
+    min_price = settings.dynamic_universe_min_price
+
+    def _price_ok(sym: str) -> bool:
+        if not candidate_prices:
+            return True
+        px = candidate_prices.get(sym)
+        return px is not None and math.isfinite(px) and px >= min_price
+
+    _, added, removed = analyzer.update_dynamic_universe(
+        base_symbols=settings.symbols,
+        open_positions=open_positions,
+        assessments=discovered,
+        discovered=discovered,
+        max_symbols=settings.dynamic_universe_max_symbols,
+        ttl_days=settings.dynamic_universe_ttl_days,
+        weak_threshold=settings.risk.news_weak_exit_threshold,
+        price_validator=_price_ok if discovered else None,
+        now=now,
+    )
+    _invalidate_status_cache(context)
+    return {
+        "ok": True,
+        "added": added,
+        "removed": removed,
+        "discovered_count": len(discovered),
+        "dynamic_universe": _dynamic_universe_view(settings),
+    }
+
+
+def _manage_dynamic_universe(context: WebContext, request: dict[str, Any]) -> dict[str, Any]:
+    """Retire un symbole dynamique ou le fige dans ``.env`` (``SYMBOLS``)."""
+    settings = _refresh_settings(context)
+    symbol = str(request.get("symbol") or "").strip().upper()
+    action = str(request.get("action") or "remove").strip().lower()
+    if not symbol:
+        raise ValueError("Symbole manquant.")
+    entries = _load_dynamic_entries(settings)
+    entries.pop(symbol, None)
+    path = settings.state_dir / "dynamic_universe.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {"updated_at": get_online_now().isoformat(), "symbols": entries},
+            ensure_ascii=False,
+            indent=1,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    message = f"{symbol} retiré de l'univers dynamique."
+    if action == "promote":
+        merged_symbols = list(dict.fromkeys([*settings.symbols, symbol]))
+        _apply_config(context, {"symbols": merged_symbols})
+        settings = _refresh_settings(context)
+        message = f"{symbol} ajouté définitivement aux symboles suivis (.env)."
+    _invalidate_status_cache(context)
+    return {
+        "ok": True,
+        "message": message,
+        "symbols": settings.symbols,
+        "dynamic_universe": _dynamic_universe_view(settings),
+    }
 
 
 def _history_entries(context: WebContext, limit: int = 60) -> list[dict[str, Any]]:
@@ -1316,6 +1524,20 @@ def build_handler(context: WebContext) -> type[BaseHTTPRequestHandler]:
                 snapshot = job.snapshot()
                 snapshot["ok"] = job.status != "failed"
                 self._send(200, snapshot)
+                return
+            if path == "/api/market-status":
+                settings = _refresh_settings(context)
+                try:
+                    broker = _get_broker(context, settings)
+                    m_status = _get_cached_market_status(context, broker, settings)
+                except Exception as exc:  # noqa: BLE001
+                    m_status = {
+                        "is_open": False,
+                        "closure": "indisponible",
+                        "message": f"marché fermé (statut indisponible : {_friendly(exc)})",
+                        "next_open": None,
+                    }
+                self._send(200, {"ok": True, **m_status})
                 return
             if path == "/api/status":
                 self._send(200, {"ok": True, **_status_payload(context)})
@@ -1430,6 +1652,10 @@ def build_handler(context: WebContext) -> type[BaseHTTPRequestHandler]:
                 return _rebase(context, request)
             if path == "/api/config":
                 return _apply_config(context, request)
+            if path == "/api/dynamic-universe/scan":
+                return _scan_dynamic_universe(context)
+            if path == "/api/dynamic-universe/manage":
+                return _manage_dynamic_universe(context, request)
             if path == "/api/withdraw":
                 if (
                     "cycle" in context.jobs.running_kinds

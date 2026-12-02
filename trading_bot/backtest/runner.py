@@ -204,58 +204,79 @@ class _Simulation:
     cash_skips: int = 0
     exit_count: int = 0
     is_shield_sword: bool = False
+    shield_dynamic_allocation: bool = False
     shield_symbol: str = "SGOV"
     shield_allocation_pct: float = 0.70
     sword_target_weight: float = 0.10
+    sword_top_n: int = 3
+    shield_regime: str = "cautious_bull"
     sword_stop_atr_multiplier: float = 5.0
     sword_max_loss_pct: float = 0.12
     cash_yield_pct: float = 0.0
     news_hook: Callable[[str, pd.Timestamp], NewsSignal | None] | None = None
 
-    def process_bar(
+    def process_exits(
+        self,
+        symbol: str,
+        timestamp: pd.Timestamp,
+        row: pd.Series,
+        signal_prev: SignalType,
+    ) -> bool:
+        """Traite les sorties (panique news, SELL stratégie, stop) avant toute entrée."""
+        session_date = _session_date(timestamp, self.config.market_timezone)
+        self.risk.start_session(self.account, session_date=session_date)
+
+        position = self.account.positions.get(symbol)
+        if position is None:
+            return False
+        exited = False
+        now = timestamp.to_pydatetime()
+        # Sortie d'urgence sur actualité critique : même primauté qu'en
+        # live, où elle passe avant le stop (sur un krach, le stop glisse).
+        news = self.news_hook(symbol, timestamp) if self.news_hook is not None else None
+        panic = self.risk.evaluate_news_panic_exit(
+            position, news=news, price=float(row["open"]), now=now
+        )
+        if panic is not None:
+            self._execute_sell(panic, timestamp, float(row["open"]))
+            exited = True
+        elif signal_prev is SignalType.SELL:
+            self._exit_at(symbol, timestamp, float(row["open"]), "strategy_exit")
+            exited = True
+        elif position.stop_price is not None:
+            # Le stop s'applique à toute position qui en porte un : en live,
+            # la vigie contrôle aussi les safe havens. Le Bouclier, lui,
+            # n'a pas de stop (le moteur de risque le lui refuse).
+            stop = position.stop_price
+            trailing = (
+                position.initial_stop_price is not None
+                and stop > position.initial_stop_price
+            )
+            label = "trailing_stop" if trailing else "stop_loss"
+            if float(row["open"]) <= stop:
+                self._exit_at(symbol, timestamp, float(row["open"]), "stop_gap")
+                exited = True
+            elif float(row["low"]) <= stop:
+                self._exit_at(symbol, timestamp, stop, label)
+                exited = True
+
+        if exited:
+            self._recompute_equity()
+        return exited
+
+    def process_entry_and_mark(
         self,
         symbol: str,
         timestamp: pd.Timestamp,
         row: pd.Series,
         signal_prev: SignalType,
         atr_prev: float,
+        *,
+        exited_this_bar: bool = False,
     ) -> None:
-        """Traite une barre pour un symbole : sorties, entrée, trailing."""
+        """Traite l'entrée éventuelle, le trailing stop et le mark-to-market."""
         session_date = _session_date(timestamp, self.config.market_timezone)
         self.risk.start_session(self.account, session_date=session_date)
-
-        position = self.account.positions.get(symbol)
-        exited_this_bar = False
-        now = timestamp.to_pydatetime()
-        if position is not None:
-            # Sortie d'urgence sur actualité critique : même primauté qu'en
-            # live, où elle passe avant le stop (sur un krach, le stop glisse).
-            news = self.news_hook(symbol, timestamp) if self.news_hook is not None else None
-            panic = self.risk.evaluate_news_panic_exit(
-                position, news=news, price=float(row["open"]), now=now
-            )
-            if panic is not None:
-                self._execute_sell(panic, timestamp, float(row["open"]))
-                exited_this_bar = True
-            elif signal_prev is SignalType.SELL:
-                self._exit_at(symbol, timestamp, float(row["open"]), "strategy_exit")
-                exited_this_bar = True
-            elif position.stop_price is not None:
-                # Le stop s'applique à toute position qui en porte un : en live,
-                # la vigie contrôle aussi les safe havens. Le Bouclier, lui,
-                # n'a pas de stop (le moteur de risque le lui refuse).
-                stop = position.stop_price
-                trailing = (
-                    position.initial_stop_price is not None
-                    and stop > position.initial_stop_price
-                )
-                label = "trailing_stop" if trailing else "stop_loss"
-                if float(row["open"]) <= stop:
-                    self._exit_at(symbol, timestamp, float(row["open"]), "stop_gap")
-                    exited_this_bar = True
-                elif float(row["low"]) <= stop:
-                    self._exit_at(symbol, timestamp, stop, label)
-                    exited_this_bar = True
 
         if (
             signal_prev is SignalType.BUY
@@ -272,10 +293,15 @@ class _Simulation:
                 meta.bars_held += 1
             # Le trailing est proposé pour toutes les positions : c'est le
             # moteur de risque qui l'interdit au Bouclier, pas le backtest.
+            # Sur Bouclier+Épée, le trailing conserve le multiple large (5xATR)
+            # afin de ne pas éjecter les gagnants sur le bruit journalier.
             trailing_update = self.risk.update_trailing_stop(
                 position,
                 price=float(row["close"]),
                 atr=float(row["atr"]) if math.isfinite(float(row["atr"])) else 0.0,
+                trailing_atr_multiple=(
+                    self.sword_stop_atr_multiplier if self.is_shield_sword else None
+                ),
             )
             if trailing_update is not None:
                 self.risk.apply_trailing_stop(self.account, trailing_update)
@@ -284,6 +310,20 @@ class _Simulation:
         self.atrs[symbol] = float(row["atr"]) if math.isfinite(float(row["atr"])) else 0.0
         self.risk.mark_to_market(self.account, self.marks)
         self._recompute_equity()
+
+    def process_bar(
+        self,
+        symbol: str,
+        timestamp: pd.Timestamp,
+        row: pd.Series,
+        signal_prev: SignalType,
+        atr_prev: float,
+    ) -> None:
+        """Traite une barre pour un symbole : sorties, entrée, trailing."""
+        exited = self.process_exits(symbol, timestamp, row, signal_prev)
+        self.process_entry_and_mark(
+            symbol, timestamp, row, signal_prev, atr_prev, exited_this_bar=exited
+        )
 
     def close_bar(self, timestamp: pd.Timestamp) -> None:
         """Contrôle les circuit breakers, liquide si nécessaire, prend un snapshot."""
@@ -367,7 +407,9 @@ class _Simulation:
                 )
                 target_notional = min(qty_by_risk * decision_price, notional_cap)
             needed = self.risk.compute_unwind_needed(
-                self.account, target_notional=target_notional
+                self.account,
+                target_notional=target_notional,
+                shield_mode=self.is_shield_sword,
             )
             if needed > 0.0:
                 extra = (self.shield_symbol,) if self.is_shield_sword else ()
@@ -404,6 +446,7 @@ class _Simulation:
                 else None,
                 max_loss_pct=self.sword_max_loss_pct if not is_shield_asset else None,
                 is_shield=is_shield_asset,
+                shield_mode=True,
             )
         else:
             decision = self.risk.evaluate_entry(
@@ -610,13 +653,19 @@ class _Simulation:
         now = timestamp.to_pydatetime()
 
         # 1. Prises de profit partielles et écrémage des lignes surpondérées.
+        # Sur Bouclier+Épée, chaque ligne offensive ne pèse déjà que ~10 % :
+        # couper un gagnant en deux à +20 % amputerait l'Épée sans recomplétion.
         for symbol in sorted(self.account.positions):
             position = self.account.positions.get(symbol)
             if position is None:
                 continue
             price = self.marks.get(symbol, position.current_price)
-            decision = self.risk.evaluate_partial_take_profit(
-                position, price=price, now=now
+            decision = (
+                None
+                if self.is_shield_sword
+                else self.risk.evaluate_partial_take_profit(
+                    position, price=price, now=now
+                )
             )
             if decision is None:
                 decision = self.risk.evaluate_overweight_trim(
@@ -637,13 +686,13 @@ class _Simulation:
 
         # 3. Bouclier : financement du poids cible (pas de stop, pas de signal).
         # En marché baissier (SPY <= SMA200), le Bouclier absorbe tout le
-        # capital disponible au-delà du cash buffer (jusqu'à 1 - cash_buffer).
+        # capital disponible au-delà du micro-coussin (99,5 %).
         if self.is_shield_sword and self.shield_allocation_pct > 0.0:
             price = self.marks.get(self.shield_symbol, 0.0)
             if price > 0.0:
                 full_defensive = self.risk.bear_market
                 shield_weight = (
-                    max(self.shield_allocation_pct, 1.0 - self.risk.config.cash_buffer_pct)
+                    max(self.shield_allocation_pct, 0.995)
                     if full_defensive
                     else self.shield_allocation_pct
                 )
@@ -654,6 +703,7 @@ class _Simulation:
                     target_weight=shield_weight,
                     now=now,
                     allow_full_defensive=full_defensive,
+                    shield_mode=True,
                 )
                 if allocation is not None:
                     self._execute_buy(allocation, timestamp, price)
@@ -841,6 +891,9 @@ class BacktestRunner:
 
         # Les poids et le Bouclier viennent de la stratégie (donc du .env via
         # build_strategy) : le backtest ne recode pas les défauts.
+        sword_top_n = max(1, int(getattr(params, "sword_top_n", 3)))
+        base_shield_pct = float(getattr(params, "shield_allocation_pct", 0.70))
+        base_sword_pct = float(getattr(params, "sword_allocation_pct", 0.30))
         simulation = _Simulation(
             config=self._config,
             risk=risk,
@@ -853,10 +906,11 @@ class BacktestRunner:
             open_trades=seeded_open_trades,
             marks=seeded_marks,
             is_shield_sword=is_shield_sword,
+            shield_dynamic_allocation=bool(getattr(params, "dynamic_allocation", False)),
             shield_symbol=shield_symbol,
-            shield_allocation_pct=float(getattr(params, "shield_allocation_pct", 0.70)),
-            sword_target_weight=float(getattr(params, "sword_allocation_pct", 0.30))
-            / max(1, int(getattr(params, "sword_top_n", 3))),
+            shield_allocation_pct=base_shield_pct,
+            sword_target_weight=base_sword_pct / sword_top_n,
+            sword_top_n=sword_top_n,
             sword_stop_atr_multiplier=float(
                 getattr(params, "sword_stop_atr_multiplier", 5.0)
             ),
@@ -864,6 +918,27 @@ class BacktestRunner:
             cash_yield_pct=self._config.cash_yield_pct,
             news_hook=news_hook,
         )
+
+        # Allocation dynamique Bouclier/Épée par séance (décalée de execution_delay_bars
+        # pour garantir l'absence totale de lookahead, identique au live).
+        shield_alloc_by_date: dict[pd.Timestamp, tuple[float, float, str]] = {}
+        if (
+            is_shield_sword
+            and hasattr(self._strategy, "allocation_schedule")
+            and benchmark is not None
+            and not benchmark.empty
+        ):
+            sched = self._strategy.allocation_schedule(benchmark)
+            if not sched.empty:
+                shifted_sh = sched["shield_pct"].shift(self._config.execution_delay_bars)
+                shifted_sw = sched["sword_pct"].shift(self._config.execution_delay_bars)
+                shifted_rg = sched["regime"].shift(self._config.execution_delay_bars)
+                for ts in sched.index:
+                    sh_val = shifted_sh.get(ts)
+                    sw_val = shifted_sw.get(ts)
+                    rg_val = shifted_rg.get(ts)
+                    if pd.notna(sh_val) and pd.notna(sw_val) and isinstance(rg_val, str):
+                        shield_alloc_by_date[ts] = (float(sh_val), float(sw_val), rg_val)
 
         # Régime de marché par séance : benchmark au-dessus de sa SMA longue.
         # La valeur utilisée à la barre t est celle de la barre de signal
@@ -895,12 +970,34 @@ class BacktestRunner:
         for timestamp in sim_index:
             bull_market, bear_market = regime_by_date.get(timestamp, (False, False))
             risk.set_market_regime(bull_market=bull_market, bear_market=bear_market)
+            if is_shield_sword and timestamp in shield_alloc_by_date:
+                dyn_sh, dyn_sw, dyn_rg = shield_alloc_by_date[timestamp]
+                simulation.shield_allocation_pct = dyn_sh
+                simulation.sword_target_weight = dyn_sw / simulation.sword_top_n
+                simulation.shield_regime = dyn_rg
             scores = {
                 symbol: float(scores_by_symbol[symbol].get(timestamp, float("nan")))
                 for symbol in symbols
                 if timestamp in prepared[symbol].index
             }
-            for symbol in risk.rank_candidates(scores):
+            ranked_symbols = risk.rank_candidates(scores)
+            # Phase 1 : toutes les sorties (SELL, stops, panique news) passent
+            # avant les entrées, exactement comme en live : le cash et les
+            # emplacements libérés financent directement la rotation du jour
+            # sans vendre/racheter inutilement le Bouclier SGOV.
+            exited_this_bar: set[str] = set()
+            for symbol in sorted(list(simulation.account.positions)):
+                frame = prepared.get(symbol)
+                if frame is None or timestamp not in frame.index:
+                    continue
+                row = frame.loc[timestamp]
+                signal_prev = row["signal_prev"]
+                if not isinstance(signal_prev, SignalType):
+                    signal_prev = SignalType.HOLD
+                if simulation.process_exits(symbol, timestamp, row, signal_prev):
+                    exited_this_bar.add(symbol)
+            # Phase 2 : entrées classées par momentum décroissant, trailing et MTM.
+            for symbol in ranked_symbols:
                 frame = prepared[symbol]
                 if timestamp not in frame.index:
                     continue
@@ -909,12 +1006,13 @@ class BacktestRunner:
                 if not isinstance(signal_prev, SignalType):
                     signal_prev = SignalType.HOLD
                 atr_prev = float(row["atr_prev"])
-                simulation.process_bar(
+                simulation.process_entry_and_mark(
                     symbol,
                     timestamp,
                     row,
                     signal_prev,
                     atr_prev,
+                    exited_this_bar=symbol in exited_this_bar,
                 )
             simulation.close_bar(timestamp)
 
