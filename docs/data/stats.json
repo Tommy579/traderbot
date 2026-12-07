@@ -1,5 +1,5 @@
 {
- "updated_at": "2026-12-04T20:56:17.956764+00:00",
+ "updated_at": "2026-12-07T15:00:41.440093+00:00",
  "entries": [
   {
    "received_at": "2026-11-02T08:09:00.648728+00:00",
@@ -2148,6 +2148,137 @@
      {
       "order_id": "c86cc055-0e9a-4d5f-8561-8ea673811189",
       "client_order_id": "tbd2dc011c9a9247bd4f06dd2c",
+      "symbol": "KO",
+      "side": "sell",
+      "qty": 60.0,
+      "status": "pending_new",
+      "filled_qty": 0.0,
+      "avg_fill_price": null
+     }
+    ],
+    "halts": [],
+    "errors": [],
+    "dynamic_added": [],
+    "dynamic_removed": []
+   }
+  },
+  {
+   "received_at": "2026-12-07T15:00:41.440026+00:00",
+   "event": "cycle_trading",
+   "report": {
+    "timestamp": "2026-12-07T15:00:24.000245+00:00",
+    "session_date": "2026-12-07",
+    "mode": "watch_only",
+    "skipped": false,
+    "skip_reason": null,
+    "equity": 94776.9400799,
+    "cash": 19993.9081564,
+    "positions_count": 5,
+    "unrealized_pnl": 628.8837204932018,
+    "positions": [
+     {
+      "symbol": "BRK.B",
+      "qty": 23.9249,
+      "avg_entry_price": 571.566247,
+      "current_price": 582.1,
+      "stop_price": 563.75,
+      "market_value": 13926.684290000001,
+      "unrealized_pnl": 252.01898714970113
+     },
+     {
+      "symbol": "COST",
+      "qty": 17.1112,
+      "avg_entry_price": 1092.35,
+      "current_price": 1111.105,
+      "stop_price": 1053.24,
+      "market_value": 19012.339876000002,
+      "unrealized_pnl": 320.92055600000185
+     },
+     {
+      "symbol": "KO",
+      "qty": 60.257,
+      "avg_entry_price": 94.146219,
+      "current_price": 96.67,
+      "stop_price": 92.22,
+      "market_value": 5825.04419,
+      "unrealized_pnl": 152.07547171699997
+     },
+     {
+      "symbol": "LLY",
+      "qty": 11.529,
+      "avg_entry_price": 1407.75,
+      "current_price": 1422.25,
+      "stop_price": 1322.68,
+      "market_value": 16397.12025,
+      "unrealized_pnl": 167.1705
+     },
+     {
+      "symbol": "WMT",
+      "qty": 154.6915,
+      "avg_entry_price": 128.547109,
+      "current_price": 126.845,
+      "stop_price": 121.34,
+      "market_value": 19621.8433175,
+      "unrealized_pnl": -263.3017943735011
+     }
+    ],
+    "signals": {},
+    "decisions": [
+     {
+      "id": "272ac6fba0ff30715978e8c4",
+      "approved": true,
+      "code": "APPROVED",
+      "reason": "safe_haven_cash_floor_reconstitution",
+      "symbol": "BRK.B",
+      "side": "sell",
+      "qty": 13.8234,
+      "stop_price": null
+     },
+     {
+      "id": "3c2563f657184d012dca49fa",
+      "approved": true,
+      "code": "APPROVED",
+      "reason": "safe_haven_cash_floor_reconstitution",
+      "symbol": "KO",
+      "side": "sell",
+      "qty": 0.0002,
+      "stop_price": null
+     }
+    ],
+    "orders": [
+     {
+      "order_id": "625f858b-d3a9-4dd9-abcd-15b014188e03",
+      "client_order_id": "tb272ac6fba0ff30715978e8c4",
+      "symbol": "BRK.B",
+      "side": "sell",
+      "qty": 13.8234,
+      "status": "pending_new",
+      "filled_qty": 0.0,
+      "avg_fill_price": null
+     },
+     {
+      "order_id": "ccb43a35-32a8-48d8-a41c-0c7b27b94844",
+      "client_order_id": "tb8f0a0bd14b8fad4cb3bf9b71",
+      "symbol": "BRK.B",
+      "side": "sell",
+      "qty": 23.0,
+      "status": "pending_new",
+      "filled_qty": 0.0,
+      "avg_fill_price": null
+     },
+     {
+      "order_id": "bec43a5b-1011-4efe-a0e2-0e5b5274d9ff",
+      "client_order_id": "tb3c2563f657184d012dca49fa",
+      "symbol": "KO",
+      "side": "sell",
+      "qty": 0.0002,
+      "status": "pending_new",
+      "filled_qty": 0.0,
+      "avg_fill_price": null
+     },
+     {
+      "order_id": "1b83620c-ddd6-44f2-80e1-708629ac4495",
+      "client_order_id": "tb7e589b6540aec57fd215e31b",
       "symbol": "KO",
       "side": "sell",
       "qty": 60.0,
