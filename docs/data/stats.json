@@ -1,5 +1,5 @@
 {
- "updated_at": "2026-12-11T15:00:51.913614+00:00",
+ "updated_at": "2026-12-14T15:01:10.605036+00:00",
  "entries": [
   {
    "received_at": "2026-11-02T08:09:00.648728+00:00",
@@ -3056,6 +3056,79 @@
       "symbol": "BRK.B",
       "side": "sell",
       "qty": 0.9141,
+      "status": "pending_new",
+      "filled_qty": 0.0,
+      "avg_fill_price": null
+     }
+    ],
+    "halts": [],
+    "errors": [],
+    "dynamic_added": [],
+    "dynamic_removed": []
+   }
+  },
+  {
+   "received_at": "2026-12-14T15:01:10.604974+00:00",
+   "event": "cycle_trading",
+   "report": {
+    "timestamp": "2026-12-14T15:00:51.000032+00:00",
+    "session_date": "2026-12-14",
+    "mode": "watch_only",
+    "skipped": false,
+    "skip_reason": null,
+    "equity": 91647.570800816,
+    "cash": 51261.370163315994,
+    "positions_count": 3,
+    "unrealized_pnl": -1401.797100559501,
+    "positions": [
+     {
+      "symbol": "KO",
+      "qty": 60.2563,
+      "avg_entry_price": 94.14622,
+      "current_price": 93.375,
+      "stop_price": 92.22,
+      "market_value": 5626.4320125,
+      "unrealized_pnl": -46.47086368599998
+     },
+     {
+      "symbol": "LLY",
+      "qty": 11.529,
+      "avg_entry_price": 1407.75,
+      "current_price": 1363.95,
+      "stop_price": 1322.68,
+      "market_value": 15724.97955,
+      "unrealized_pnl": -504.97019999999947
+     },
+     {
+      "symbol": "WMT",
+      "qty": 154.6915,
+      "avg_entry_price": 128.547109,
+      "current_price": 123.05,
+      "stop_price": 121.34,
+      "market_value": 19034.789074999997,
+      "unrealized_pnl": -850.3560368735014
+     }
+    ],
+    "signals": {},
+    "decisions": [
+     {
+      "id": "08c6a6517f7b14ef2468ea5d",
+      "approved": true,
+      "code": "APPROVED",
+      "reason": "stop_loss",
+      "symbol": "COST",
+      "side": "sell",
+      "qty": 17.1112,
+      "stop_price": null
+     }
+    ],
+    "orders": [
+     {
+      "order_id": "eacef166-7e97-401a-bec0-98c74269cc56",
+      "client_order_id": "tb08c6a6517f7b14ef2468ea5d",
+      "symbol": "COST",
+      "side": "sell",
+      "qty": 17.1112,
       "status": "pending_new",
       "filled_qty": 0.0,
       "avg_fill_price": null
