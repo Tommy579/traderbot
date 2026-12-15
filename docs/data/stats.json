@@ -1,5 +1,5 @@
 {
- "updated_at": "2026-12-14T15:01:10.605036+00:00",
+ "updated_at": "2026-12-15T18:00:59.993351+00:00",
  "entries": [
   {
    "received_at": "2026-11-02T08:09:00.648728+00:00",
@@ -3129,6 +3129,70 @@
       "symbol": "COST",
       "side": "sell",
       "qty": 17.1112,
+      "status": "pending_new",
+      "filled_qty": 0.0,
+      "avg_fill_price": null
+     }
+    ],
+    "halts": [],
+    "errors": [],
+    "dynamic_added": [],
+    "dynamic_removed": []
+   }
+  },
+  {
+   "received_at": "2026-12-15T18:00:59.993248+00:00",
+   "event": "cycle_trading",
+   "report": {
+    "timestamp": "2026-12-15T18:00:49.000037+00:00",
+    "session_date": "2026-12-15",
+    "mode": "watch_only",
+    "skipped": false,
+    "skip_reason": null,
+    "equity": 91018.6068368735,
+    "cash": 69946.1931463735,
+    "positions_count": 2,
+    "unrealized_pnl": -830.4389356860004,
+    "positions": [
+     {
+      "symbol": "KO",
+      "qty": 60.2563,
+      "avg_entry_price": 94.14622,
+      "current_price": 92.935,
+      "stop_price": 92.22,
+      "market_value": 5599.9192405,
+      "unrealized_pnl": -72.98363568599984
+     },
+     {
+      "symbol": "LLY",
+      "qty": 11.529,
+      "avg_entry_price": 1407.75,
+      "current_price": 1342.05,
+      "stop_price": 1322.68,
+      "market_value": 15472.49445,
+      "unrealized_pnl": -757.4553000000005
+     }
+    ],
+    "signals": {},
+    "decisions": [
+     {
+      "id": "189ad6695c40e28248c75c6b",
+      "approved": true,
+      "code": "APPROVED",
+      "reason": "stop_loss",
+      "symbol": "WMT",
+      "side": "sell",
+      "qty": 154.6915,
+      "stop_price": null
+     }
+    ],
+    "orders": [
+     {
+      "order_id": "ec764d2b-ffa2-43fc-bb13-6a6cf042ab3b",
+      "client_order_id": "tb189ad6695c40e28248c75c6b",
+      "symbol": "WMT",
+      "side": "sell",
+      "qty": 154.6915,
       "status": "pending_new",
       "filled_qty": 0.0,
       "avg_fill_price": null
