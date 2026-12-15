@@ -1,5 +1,5 @@
 {
- "updated_at": "2026-12-15T18:00:59.993351+00:00",
+ "updated_at": "2026-12-15T20:56:54.076713+00:00",
  "entries": [
   {
    "received_at": "2026-11-02T08:09:00.648728+00:00",
@@ -3193,6 +3193,107 @@
       "symbol": "WMT",
       "side": "sell",
       "qty": 154.6915,
+      "status": "pending_new",
+      "filled_qty": 0.0,
+      "avg_fill_price": null
+     }
+    ],
+    "halts": [],
+    "errors": [],
+    "dynamic_added": [],
+    "dynamic_removed": []
+   }
+  },
+  {
+   "received_at": "2026-12-15T20:56:54.076671+00:00",
+   "event": "cycle_trading",
+   "report": {
+    "timestamp": "2026-12-15T20:55:48.000042+00:00",
+    "session_date": "2026-12-15",
+    "mode": "full",
+    "skipped": false,
+    "skip_reason": null,
+    "equity": 91116.591153803,
+    "cash": 19996.752962303,
+    "positions_count": 2,
+    "unrealized_pnl": -55.15047268599722,
+    "positions": [
+     {
+      "symbol": "KO",
+      "qty": 60.2563,
+      "avg_entry_price": 94.14622,
+      "current_price": 93.285,
+      "stop_price": 92.22,
+      "market_value": 5621.0089455,
+      "unrealized_pnl": -51.89393068600018
+     },
+     {
+      "symbol": "SGOV",
+      "qty": 651.3084,
+      "avg_entry_price": 100.57,
+      "current_price": 100.565,
+      "stop_price": null,
+      "market_value": 65498.829246,
+      "unrealized_pnl": -3.2565419999970384
+     }
+    ],
+    "signals": {
+     "AMD": "SELL",
+     "AMZN": "SELL",
+     "AVGO": "SELL",
+     "BRK.B": "HOLD",
+     "COST": "SELL",
+     "JPM": "SELL",
+     "KO": "HOLD",
+     "LLY": "SELL",
+     "META": "SELL",
+     "MSFT": "SELL",
+     "NEE": "SELL",
+     "NVDA": "SELL",
+     "PLTR": "SELL",
+     "SGOV": "HOLD",
+     "WMT": "HOLD",
+     "XOM": "SELL"
+    },
+    "decisions": [
+     {
+      "id": "b71f6c672fe89e550934b9de",
+      "approved": true,
+      "code": "APPROVED",
+      "reason": "strategy_exit",
+      "symbol": "LLY",
+      "side": "sell",
+      "qty": 11.529,
+      "stop_price": null
+     },
+     {
+      "id": "fc66c5134aa2007b5df83b39",
+      "approved": true,
+      "code": "APPROVED",
+      "reason": "shield_allocation",
+      "symbol": "SGOV",
+      "side": "buy",
+      "qty": 651.3084,
+      "stop_price": null
+     }
+    ],
+    "orders": [
+     {
+      "order_id": "e8e8aae1-7a6e-48fc-ae87-cd4ca657eb5f",
+      "client_order_id": "tbb71f6c672fe89e550934b9de",
+      "symbol": "LLY",
+      "side": "sell",
+      "qty": 11.529,
+      "status": "pending_new",
+      "filled_qty": 0.0,
+      "avg_fill_price": null
+     },
+     {
+      "order_id": "2922f6df-1d46-4f78-9f6a-48e4d7ea5168",
+      "client_order_id": "tbfc66c5134aa2007b5df83b39",
+      "symbol": "SGOV",
+      "side": "buy",
+      "qty": 651.3084,
       "status": "pending_new",
       "filled_qty": 0.0,
       "avg_fill_price": null
