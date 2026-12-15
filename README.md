@@ -110,6 +110,18 @@ Toute configuration incohérente (par exemple `MAX_DAILY_LOSS_PCT` ≥
 ./tradingbot rebase --reason "retrait de 5 000 $ vers mon compte"
 ```
 
+`news-eval` mesure si les notes du LLM d'actualités prédisent quelque chose :
+chaque note réellement produite par le modèle est ajoutée à
+`state/news_scores.jsonl`, puis la commande la croise avec le rendement du
+titre **moins** celui du benchmark à 1, 5 et 20 séances (corrélation de rang,
+taux de bonne direction, moyenne par panier négatif/neutre/positif). Lecture
+seule, sans appel au modèle :
+
+```bash
+./tradingbot news-eval                       # horizons 1,5,20 séances
+./tradingbot news-eval --min-confidence 0.7 --csv state/news_eval.csv
+```
+
 `rebase` ré-ancre le pic d'équité après un dépôt ou un retrait **fait chez le
 courtier**. Sans lui, la baisse d'équité est lue comme une perte et déclenche
 l'arrêt permanent (drawdown fictif) : la commande exige donc sa justification,

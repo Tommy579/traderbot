@@ -53,6 +53,11 @@ ALPACA_NEWS_URL = "https://data.alpaca.markets/v1beta1/news"
 PROCESSED_IDS_FILE = "processed_news_ids.json"
 ASSESSMENTS_FILE = "news_sentiment.json"
 DYNAMIC_UNIVERSE_FILE = "dynamic_universe.json"
+#: Journal en ajout seul de chaque note réellement produite par le modèle.
+#: ``news_sentiment.json`` ne garde que la dernière note par symbole ; ce
+#: journal garde tout, pour mesurer après coup si les notes prédisent
+#: quelque chose (commande ``news-eval``).
+SCORE_LOG_FILE = "news_scores.jsonl"
 
 #: Tickers actions US standards éligibles à la découverte automatique.
 _DISCOVERY_TICKER_RE = re.compile(r"^[A-Z]{1,5}$")
@@ -297,6 +302,26 @@ class NewsSentimentAnalyzer:
     def assessments_path(self) -> Path:
         """Chemin des derniers verdicts par symbole."""
         return self.state_dir / ASSESSMENTS_FILE
+
+    @property
+    def score_log_path(self) -> Path:
+        """Chemin du journal de toutes les notes produites par le modèle."""
+        return self.state_dir / SCORE_LOG_FILE
+
+    def _log_score(self, assessment: NewsAssessment, source: str) -> None:
+        """Ajoute une note fraîche au journal. Best-effort : n'interrompt jamais le cycle."""
+        record = {
+            **assessment.as_dict(),
+            "rationale": assessment.rationale[:200],
+            "model": self.model,
+            "source": source,
+        }
+        try:
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            with self.score_log_path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except OSError as exc:
+            LOGGER.warning("journal des notes d'actualités non écrit: %s", exc)
 
     @property
     def dynamic_universe_path(self) -> Path:
@@ -685,6 +710,7 @@ class NewsSentimentAnalyzer:
                 assessment, analysed = self._ask_model(symbol, unseen, now=moment)
                 results[symbol] = assessment
                 if analysed:
+                    self._log_score(assessment, "universe")
                     # Seul un article réellement noté entre au registre. Une
                     # note neutre d'origine « clé absente » ou « panne » ne doit
                     # pas faire croire que l'article a été traité.
@@ -821,6 +847,7 @@ class NewsSentimentAnalyzer:
             assessment, analysed = self._ask_model(sym, unseen, now=moment)
             evaluated[sym] = assessment
             if analysed:
+                self._log_score(assessment, "discovery")
                 fresh_ids.extend(a.article_id for a in unseen)
 
         if evaluated:

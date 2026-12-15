@@ -507,6 +507,71 @@ def cmd_news(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_news_eval(args: argparse.Namespace) -> int:
+    """Commande ``news-eval`` : les notes du LLM prédisent-elles quelque chose ?
+
+    Croise chaque note journalisée avec le rendement du titre moins celui du
+    benchmark sur les séances suivantes. Lecture seule : aucun ordre, aucun
+    appel au modèle, seulement des barres journalières yfinance.
+    """
+    from trading_bot import news_eval
+
+    settings = _settings_from_args(args)
+    configure_logging(settings)
+    horizons = sorted({int(h) for h in str(args.horizons).split(",") if h.strip()})
+    if not horizons or min(horizons) < 1:
+        print("--horizons attend des entiers positifs, par exemple 1,5,20")
+        return 2
+
+    records = [
+        r
+        for r in news_eval.load_records(settings.state_dir)
+        if r.confidence >= args.min_confidence
+    ]
+    if not records:
+        print(
+            "Aucune note exploitable dans "
+            f"{settings.state_dir / 'news_scores.jsonl'} ni news_sentiment.json."
+        )
+        return 1
+
+    now = get_online_now()
+    start = min(r.scored_at for r in records) - timedelta(days=7)
+    end = now + timedelta(days=1)
+    provider = YFinanceProvider()
+    benchmark_symbol = settings.benchmark_symbol
+    print(
+        f"{len(records)} note(s) à évaluer sur {len({r.symbol for r in records})} titre(s), "
+        f"benchmark {benchmark_symbol}. Téléchargement des clôtures…",
+        flush=True,
+    )
+    try:
+        benchmark = news_eval.closes_by_session(
+            provider.fetch(benchmark_symbol, start, end), now=now
+        )
+    except DataError as exc:
+        print(f"Benchmark {benchmark_symbol} indisponible : {exc}")
+        return 1
+
+    closes = {}
+    for symbol in sorted({r.symbol for r in records}):
+        try:
+            closes[symbol] = news_eval.closes_by_session(
+                provider.fetch(symbol, start, end), now=now
+            )
+        except DataError as exc:
+            logging.getLogger(__name__).warning("%s ignoré : %s", symbol, exc)
+
+    outcomes = news_eval.compute_outcomes(records, closes, benchmark, horizons)
+    summaries = [news_eval.summarize(outcomes, h) for h in horizons]
+    print()
+    print(news_eval.format_report(summaries, total_records=len(outcomes)))
+    if args.csv:
+        news_eval.outcomes_frame(outcomes, horizons).to_csv(args.csv, index=False)
+        print(f"\nDétail ligne à ligne : {args.csv}")
+    return 0
+
+
 def cmd_publish_stats(args: argparse.Namespace) -> int:
     """Commande ``publish-stats`` : republie l'historique local vers GitHub.
 
@@ -950,6 +1015,25 @@ def build_parser() -> argparse.ArgumentParser:
     )
     news.add_argument("--log-level", choices=["DEBUG", "INFO", "WARNING", "ERROR"])
     news.set_defaults(func=cmd_news)
+
+    news_eval_parser = subparsers.add_parser(
+        "news-eval",
+        help="mesurer si les notes du LLM prédisent le rendement relatif",
+    )
+    news_eval_parser.add_argument(
+        "--horizons", default="1,5,20", help="horizons en séances (défaut : 1,5,20)"
+    )
+    news_eval_parser.add_argument(
+        "--min-confidence",
+        type=float,
+        default=0.0,
+        help="ignorer les notes de confiance inférieure (défaut : 0)",
+    )
+    news_eval_parser.add_argument("--csv", help="exporter le détail ligne à ligne")
+    news_eval_parser.add_argument(
+        "--log-level", choices=["DEBUG", "INFO", "WARNING", "ERROR"]
+    )
+    news_eval_parser.set_defaults(func=cmd_news_eval)
 
     publish = subparsers.add_parser(
         "publish-stats",

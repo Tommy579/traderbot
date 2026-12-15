@@ -982,3 +982,56 @@ def test_evaluate_news_weak_exit_closes_stagnant_but_keeps_winners_and_defensive
         dyn_pos, news=None, price=290.0, now=NOW, momentum_score=-0.3, is_dynamic=True
     )
     assert dec_dyn is not None and dec_dyn.approved and dec_dyn.reason == "dynamic_symbol_obsolete"
+
+
+# ---------------------------------------------------------------------------
+# Journal des notes (news_scores.jsonl)
+# ---------------------------------------------------------------------------
+def _score_log(analyzer: NewsSentimentAnalyzer) -> list[dict[str, Any]]:
+    path = analyzer.score_log_path
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_fresh_scores_are_appended_to_the_log(tmp_path: Path) -> None:
+    analyzer = make_analyzer(
+        tmp_path,
+        articles={"NVDA": [make_article(1)]},
+        transport=FakeTransport(body=llm_body(-0.6, confidence=0.7)),
+    )
+    analyzer.assess(["NVDA"], now=NOW)
+    # Second passage sans article neuf : note réutilisée, pas de nouvelle ligne.
+    analyzer.assess(["NVDA"], now=NOW + timedelta(minutes=5))
+
+    log = _score_log(analyzer)
+    assert len(log) == 1
+    assert log[0]["symbol"] == "NVDA"
+    assert log[0]["sentiment_score"] == -0.6
+    assert log[0]["source"] == "universe"
+    assert log[0]["model"] == MODEL
+
+
+def test_fallback_scores_are_not_logged(tmp_path: Path) -> None:
+    analyzer = make_analyzer(
+        tmp_path,
+        articles={"NVDA": [make_article(1)]},
+        transport=FakeTransport(status=500, body="internal error"),
+    )
+    analyzer.assess(["NVDA"], now=NOW)
+    assert _score_log(analyzer) == []
+
+
+def test_discovery_scores_are_logged_with_their_source(tmp_path: Path) -> None:
+    analyzer = NewsSentimentAnalyzer(
+        state_dir=tmp_path,
+        alpaca_api_key="k",
+        alpaca_secret_key="s",
+        openrouter_api_key="or-key",
+        model=MODEL,
+        news_client=_MarketNewsClient([make_article(7, symbols=("ACME",))]),
+        transport=FakeTransport(body=llm_body(0.8, confidence=0.9)),
+    )
+    analyzer.discover_candidates(now=NOW)
+    log = _score_log(analyzer)
+    assert [(r["symbol"], r["source"]) for r in log] == [("ACME", "discovery")]

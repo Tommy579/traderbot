@@ -50,6 +50,7 @@ def test_parser_exposes_every_documented_command() -> None:
         "check",
         "web",
         "news",
+        "news-eval",
         "publish-stats",
         "backtest",
         "withdraw",
