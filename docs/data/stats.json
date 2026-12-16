@@ -1,5 +1,5 @@
 {
- "updated_at": "2026-12-15T20:56:54.076713+00:00",
+ "updated_at": "2026-12-16T15:01:00.324807+00:00",
  "entries": [
   {
    "received_at": "2026-11-02T08:09:00.648728+00:00",
@@ -3294,6 +3294,61 @@
       "symbol": "SGOV",
       "side": "buy",
       "qty": 651.3084,
+      "status": "pending_new",
+      "filled_qty": 0.0,
+      "avg_fill_price": null
+     }
+    ],
+    "halts": [],
+    "errors": [],
+    "dynamic_added": [],
+    "dynamic_removed": []
+   }
+  },
+  {
+   "received_at": "2026-12-16T15:01:00.324771+00:00",
+   "event": "cycle_trading",
+   "report": {
+    "timestamp": "2026-12-16T15:00:49.000021+00:00",
+    "session_date": "2026-12-16",
+    "mode": "watch_only",
+    "skipped": false,
+    "skip_reason": null,
+    "equity": 91038.5550142,
+    "cash": 25533.2126842,
+    "positions_count": 1,
+    "unrealized_pnl": 3.2565420000062937,
+    "positions": [
+     {
+      "symbol": "SGOV",
+      "qty": 651.3084,
+      "avg_entry_price": 100.57,
+      "current_price": 100.575,
+      "stop_price": null,
+      "market_value": 65505.34233,
+      "unrealized_pnl": 3.2565420000062937
+     }
+    ],
+    "signals": {},
+    "decisions": [
+     {
+      "id": "de35dd4cf68724ba75608c8d",
+      "approved": true,
+      "code": "APPROVED",
+      "reason": "trailing_stop",
+      "symbol": "KO",
+      "side": "sell",
+      "qty": 0.2563,
+      "stop_price": null
+     }
+    ],
+    "orders": [
+     {
+      "order_id": "a1b21316-579b-425c-ba71-42f97c9fe713",
+      "client_order_id": "tbde35dd4cf68724ba75608c8d",
+      "symbol": "KO",
+      "side": "sell",
+      "qty": 0.2563,
       "status": "pending_new",
       "filled_qty": 0.0,
       "avg_fill_price": null
