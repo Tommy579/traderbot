@@ -1,5 +1,5 @@
 {
- "updated_at": "2026-12-16T15:01:00.324807+00:00",
+ "updated_at": "2026-12-16T20:56:28.992318+00:00",
  "entries": [
   {
    "received_at": "2026-11-02T08:09:00.648728+00:00",
@@ -3349,6 +3349,78 @@
       "symbol": "KO",
       "side": "sell",
       "qty": 0.2563,
+      "status": "pending_new",
+      "filled_qty": 0.0,
+      "avg_fill_price": null
+     }
+    ],
+    "halts": [],
+    "errors": [],
+    "dynamic_added": [],
+    "dynamic_removed": []
+   }
+  },
+  {
+   "received_at": "2026-12-16T20:56:28.992276+00:00",
+   "event": "cycle_trading",
+   "report": {
+    "timestamp": "2026-12-16T20:55:22.000062+00:00",
+    "session_date": "2026-12-16",
+    "mode": "full",
+    "skipped": false,
+    "skip_reason": null,
+    "equity": 91041.80887200001,
+    "cash": 20000.00246,
+    "positions_count": 1,
+    "unrealized_pnl": 6.51308400000705,
+    "positions": [
+     {
+      "symbol": "SGOV",
+      "qty": 706.3214,
+      "avg_entry_price": 100.57077886639141,
+      "current_price": 100.58,
+      "stop_price": null,
+      "market_value": 71041.806412,
+      "unrealized_pnl": 6.51308400000705
+     }
+    ],
+    "signals": {
+     "AMD": "SELL",
+     "AMZN": "SELL",
+     "AVGO": "SELL",
+     "BRK.B": "HOLD",
+     "COST": "SELL",
+     "JPM": "SELL",
+     "KO": "HOLD",
+     "LLY": "SELL",
+     "META": "SELL",
+     "MSFT": "SELL",
+     "NEE": "SELL",
+     "NVDA": "SELL",
+     "PLTR": "SELL",
+     "SGOV": "HOLD",
+     "WMT": "HOLD",
+     "XOM": "SELL"
+    },
+    "decisions": [
+     {
+      "id": "7415b40c4c63aa65e07227d1",
+      "approved": true,
+      "code": "APPROVED",
+      "reason": "shield_allocation",
+      "symbol": "SGOV",
+      "side": "buy",
+      "qty": 55.013,
+      "stop_price": null
+     }
+    ],
+    "orders": [
+     {
+      "order_id": "816eff64-5694-4918-ac40-fd27c5c5e681",
+      "client_order_id": "tb7415b40c4c63aa65e07227d1",
+      "symbol": "SGOV",
+      "side": "buy",
+      "qty": 55.013,
       "status": "pending_new",
       "filled_qty": 0.0,
       "avg_fill_price": null
