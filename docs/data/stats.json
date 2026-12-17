@@ -1,5 +1,5 @@
 {
- "updated_at": "2026-12-16T20:56:28.992318+00:00",
+ "updated_at": "2026-12-17T20:56:39.349173+00:00",
  "entries": [
   {
    "received_at": "2026-11-02T08:09:00.648728+00:00",
@@ -3429,6 +3429,81 @@
     "halts": [],
     "errors": [],
     "dynamic_added": [],
+    "dynamic_removed": []
+   }
+  },
+  {
+   "received_at": "2026-12-17T20:56:39.349133+00:00",
+   "event": "cycle_trading",
+   "report": {
+    "timestamp": "2026-12-17T20:55:22.000025+00:00",
+    "session_date": "2026-12-17",
+    "mode": "full",
+    "skipped": false,
+    "skip_reason": null,
+    "equity": 91558.522508,
+    "cash": 19999.979702,
+    "positions_count": 1,
+    "unrealized_pnl": 10.01908562939601,
+    "positions": [
+     {
+      "symbol": "SGOV",
+      "qty": 711.4236000000001,
+      "avg_entry_price": 100.5709168494981,
+      "current_price": 100.585,
+      "stop_price": null,
+      "market_value": 71558.542806,
+      "unrealized_pnl": 10.01908562939601
+     }
+    ],
+    "signals": {
+     "AMD": "SELL",
+     "AMZN": "SELL",
+     "AVGO": "SELL",
+     "BRK.B": "HOLD",
+     "COST": "SELL",
+     "JPM": "SELL",
+     "KO": "HOLD",
+     "LLY": "SELL",
+     "META": "SELL",
+     "MSFT": "SELL",
+     "NEE": "SELL",
+     "NVDA": "SELL",
+     "PLTR": "SELL",
+     "SGOV": "HOLD",
+     "SHAK": "SELL",
+     "WMT": "HOLD",
+     "XOM": "SELL"
+    },
+    "decisions": [
+     {
+      "id": "9188900855bb294ca8c2fbf7",
+      "approved": true,
+      "code": "APPROVED",
+      "reason": "shield_allocation",
+      "symbol": "SGOV",
+      "side": "buy",
+      "qty": 5.1022,
+      "stop_price": null
+     }
+    ],
+    "orders": [
+     {
+      "order_id": "f8310017-a3cb-449b-948e-e620adeca4f7",
+      "client_order_id": "tb9188900855bb294ca8c2fbf7",
+      "symbol": "SGOV",
+      "side": "buy",
+      "qty": 5.1022,
+      "status": "pending_new",
+      "filled_qty": 0.0,
+      "avg_fill_price": null
+     }
+    ],
+    "halts": [],
+    "errors": [],
+    "dynamic_added": [
+     "SHAK"
+    ],
     "dynamic_removed": []
    }
   }
