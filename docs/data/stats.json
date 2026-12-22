@@ -1,5 +1,5 @@
 {
- "updated_at": "2026-12-18T20:59:34.721993+00:00",
+ "updated_at": "2026-12-22T20:55:51.450107+00:00",
  "entries": [
   {
    "received_at": "2026-11-02T08:09:00.648728+00:00",
@@ -3529,6 +3529,57 @@
       "stop_price": null,
       "market_value": 71345.11572599999,
       "unrealized_pnl": -203.4081014411984
+     }
+    ],
+    "signals": {
+     "AMD": "HOLD",
+     "AMZN": "HOLD",
+     "AVGO": "HOLD",
+     "BRK.B": "HOLD",
+     "COST": "HOLD",
+     "JPM": "HOLD",
+     "KO": "HOLD",
+     "LLY": "HOLD",
+     "META": "HOLD",
+     "MSFT": "HOLD",
+     "NEE": "HOLD",
+     "NVDA": "HOLD",
+     "PLTR": "HOLD",
+     "SGOV": "HOLD",
+     "SHAK": "HOLD",
+     "WMT": "HOLD",
+     "XOM": "HOLD"
+    },
+    "decisions": [],
+    "orders": [],
+    "halts": [],
+    "errors": [],
+    "dynamic_added": [],
+    "dynamic_removed": []
+   }
+  },
+  {
+   "received_at": "2026-12-22T20:55:51.450038+00:00",
+   "event": "cycle_trading",
+   "report": {
+    "timestamp": "2026-12-22T20:55:06.000039+00:00",
+    "session_date": "2026-12-22",
+    "mode": "full",
+    "skipped": false,
+    "skip_reason": null,
+    "equity": 91362.871316,
+    "cash": 19999.97,
+    "positions_count": 1,
+    "unrealized_pnl": -185.62251144119435,
+    "positions": [
+     {
+      "symbol": "SGOV",
+      "qty": 711.4236,
+      "avg_entry_price": 100.570917,
+      "current_price": 100.31,
+      "stop_price": null,
+      "market_value": 71362.901316,
+      "unrealized_pnl": -185.62251144119435
      }
     ],
     "signals": {
